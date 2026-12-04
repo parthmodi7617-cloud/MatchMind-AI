@@ -11,7 +11,7 @@ button:focus-visible,input:focus-visible,select:focus-visible,textarea:focus-vis
 .logo svg{width:22px;height:22px}
 .brand small{font-size:9px;letter-spacing:1.3px;color:#91a5b4}
 .navlabel{margin:34px 10px 12px;letter-spacing:1.5px}
-.nav-list{display:grid;gap:4px}
+.nav-list{display:grid;flex:1;min-height:0;gap:4px;overflow-y:auto;overscroll-behavior:contain;padding-right:2px}
 .nav{width:100%;min-height:44px;margin:0;padding:10px 11px;border:1px solid transparent;border-radius:10px;background:transparent;color:#a8b7c5;font-size:13px}
 .nav span{flex:1;white-space:nowrap}
 .nav svg:last-child{opacity:.42}
@@ -103,6 +103,14 @@ main{width:min(100%,1600px);padding:24px clamp(18px,3vw,42px);margin:0 auto}
 .video-drop label{font-size:13px;font-weight:700;color:#e3efed}
 .video-drop small{font-size:10px;color:#a6b5c0}
 .video-drop input{font-size:12px}
+.fan-experience{max-width:980px;margin-inline:auto}
+.fan-experience>label{display:grid;grid-template-columns:minmax(110px,.35fr) minmax(0,1fr);align-items:center;gap:12px;color:#c5d2dc;font-size:12px}
+.fan-experience input,.fan-experience select{min-width:0;width:100%;padding:10px 12px;border:1px solid var(--line);border-radius:8px;background:#0b1520;color:#e9f1f3}
+.fan-experience input[type=number]{max-width:180px}
+.fan-actions{display:flex;flex-wrap:wrap;gap:8px}
+.fan-actions button,.fan-experience>button:not(.primary){padding:9px 12px;border:1px solid var(--line);border-radius:8px;background:#182635;color:#d4e0e5}
+.fan-actions button:hover,.fan-experience>button:not(.primary):hover{border-color:rgba(81,230,173,.34);background:#193329;color:#b8f1d2}
+.fan-experience [role=alert]{color:#ffaaa4}
 .panel{border-radius:var(--card-radius)}
 .module{border-radius:12px;transition:transform .16s ease,border-color .16s ease,background .16s ease}
 .module:hover{transform:translateY(-2px);border-color:rgba(81,230,173,.28)}

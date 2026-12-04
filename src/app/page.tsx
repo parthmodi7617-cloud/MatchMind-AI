@@ -8,6 +8,7 @@ import {demos,type Demo} from '../lib/formats';
 import {createMatch,nextBall,type Match} from '../lib/cricket-engine';
 
 const loadingFeature=()=><div className="panel feature-loading" role="status">Loading cricket intelligence…</div>;
+const FanExperience=dynamic(()=>import('../components/FanExperience'),{loading:loadingFeature});
 const PlayerIntelligence=dynamic(()=>import('../components/PlayerIntelligence'),{loading:loadingFeature});
 const CricketTutor=dynamic(()=>import('../components/CricketTutor'),{loading:loadingFeature});
 const WhatIfSimulator=dynamic(()=>import('../components/WhatIfSimulator'),{loading:loadingFeature});
@@ -15,6 +16,7 @@ const TacticalVision=dynamic(()=>import('../components/TacticalVision'),{loading
 const LiveMatchCentre=dynamic(()=>import('../components/LiveMatchCentre'),{loading:loadingFeature});
 const MatchExplorer=dynamic(()=>import('../components/MatchExplorer'),{loading:loadingFeature});
 
+const fanNames=['Catch Me Up','Predict Next Over','Moment of the Match','Group Watch','Glance Mode','Language & Accessibility'];
 const nav=[
  {name:'Explore Matches',icon:LayoutDashboard},
  {name:'Overview',icon:BarChart3},
@@ -22,7 +24,8 @@ const nav=[
  {name:'AI Tactical Vision',icon:ScanEye},
  {name:'Cricket Tutor',icon:GraduationCap},
  {name:'What-If Simulator',icon:GitBranch},
- {name:'Player Intelligence',icon:ChartNoAxesCombined}
+ {name:'Player Intelligence',icon:ChartNoAxesCombined},
+ ...fanNames.map(name=>({name,icon:Sparkles}))
 ];
 
 function dashboardMetrics(match:Match){
@@ -102,7 +105,7 @@ export default function Home(){
  function choose(name:string){
   setActive(name);
   setMenu(false);
-  if(name==='Explore Matches'||name==='What-If Simulator'||name==='Cricket Tutor'||name==='Player Intelligence'||name==='Overview')setPlaying(false);
+    if(name==='Explore Matches'||name==='What-If Simulator'||name==='Cricket Tutor'||name==='Player Intelligence'||name==='Overview'||fanNames.includes(name))setPlaying(false);
  }
 
  const headerStatus=active==='Explore Matches'?'DEMO MATCH LIBRARY':`${match.battingTeam} · ${match.format} · DEMO`;
@@ -128,6 +131,7 @@ export default function Home(){
     active==='Cricket Tutor'?<CricketTutor key={match.id} match={match}/>:
     active==='What-If Simulator'?<WhatIfSimulator key={match.events.length} match={match} advance={()=>{setPlaying(false);setMatch(nextBall)}}/>:
     active==='Player Intelligence'?<PlayerIntelligence key={match.id} match={match}/>:
+    fanNames.includes(active)?<FanExperience key={`${match.id}-${active}`} match={match} mode={active} advance={()=>{setPlaying(false);setMatch(nextBall)}}/>:
     <Overview match={match} select={choose}/>}
    <footer>MatchMind AI · Fictional match replay · No live sports feed</footer>
   </main>
