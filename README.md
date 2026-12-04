@@ -29,8 +29,25 @@ To learn more about Next.js, take a look at the following resources:
 
 You can check out [the Next.js GitHub repository](https://github.com/vercel/next.js) - your feedback and contributions are welcome!
 
-## Deploy on Vercel
+## Deployment preparation
 
-The easiest way to deploy your Next.js app is to use the [Vercel Platform](https://vercel.com/new?utm_medium=default-template&filter=next.js&utm_source=create-next-app&utm_campaign=create-next-app-readme) from the creators of Next.js.
+The deployable premium application is this `frontend-premium` Next.js project. Its API routes call Gemini and Groq server-side; the browser uses same-origin `/api/*` paths and does not need provider credentials.
 
-Check out our [Next.js deployment documentation](https://nextjs.org/docs/app/building-your-application/deploying) for more details.
+Copy the names from `.env.example` into the hosting provider's environment settings. Set `GEMINI_API_KEY` and `GROQ_API_KEY` as server-only secrets (never prefix them with `NEXT_PUBLIC_`). `GEMINI_MODEL` and `GROQ_MODEL` may be left at their documented defaults or set to supported models.
+
+Build and run with the installed project dependencies:
+
+```bash
+npm ci
+npx tsc --noEmit
+npm run build
+npm run start
+```
+
+For Vercel, use the Next.js preset and the `frontend-premium` directory as the project root if connecting a containing monorepo. The video route declares a 300-second maximum and remains compatible with Cache Components; it does not set a route runtime override.
+
+### Video upload hosting limit
+
+The app validates videos up to 100 MB and uses Gemini inline video input or the Files API. Vercel Functions currently limit incoming request bodies to 4.5 MB by default. Its 20 MiB request-body option is a paid-plan public beta and is still below the app's 100 MB limit. Consequently, the current full-size video upload endpoint is **not ready for Vercel production**: larger multipart requests will be rejected before the route can forward them to Gemini. Do not solve this by reducing the application's video limit silently. Host the app on a Node service that permits the required request size and duration, or implement a separately secured direct-to-storage upload flow before choosing Vercel.
+
+The Python/FastAPI prototype under `../backend` is not used by this premium app. It requires a separately imported Cricsheet SQLite database and is not included in the premium app Git root, so no Render service is required for the current feature set. If deploying that prototype separately, set `CORS_ORIGINS` to the exact frontend origin(s), provide its optional `OPENAI_API_KEY` and `OPENAI_MODEL` only if using its AI endpoints, import the database into persistent storage, and run `uvicorn main:app --app-dir backend --host 0.0.0.0 --port $PORT` from the repository root.

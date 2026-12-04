@@ -1,69 +1,135 @@
-import Image from "next/image";
+'use client';
 
-export default function Home() {
-  return (
-    <div className="flex flex-col flex-1 items-center justify-center bg-zinc-50 font-sans dark:bg-black">
-      <main className="flex flex-1 w-full max-w-3xl flex-col items-center justify-between py-32 px-16 bg-white dark:bg-black sm:items-start">
-        <Image
-          className="dark:invert h-5 w-[100px]"
-          src="/next.svg"
-          alt="Next.js logo"
-          width={100}
-          height={20}
-          priority
-        />
-        <div className="flex flex-col items-center gap-6 text-center sm:items-start sm:text-left">
-          <h1 className="max-w-xs text-3xl font-semibold leading-10 tracking-tight text-black dark:text-zinc-50">
-            To get started, edit the{" "}
-            <code className="rounded bg-black/[.06] px-1.5 py-0.5 font-mono text-[0.9em] dark:bg-white/[.08]">
-              page.tsx
-            </code>{" "}
-            file.
-          </h1>
-          <p className="max-w-md text-lg leading-8 text-zinc-600 dark:text-zinc-400">
-            Looking for a starting point or more instructions? Head over to{" "}
-            <a
-              href="https://vercel.com/templates?framework=next.js&utm_source=create-next-app&utm_medium=appdir-template-tw&utm_campaign=create-next-app"
-              className="font-medium text-zinc-950 dark:text-zinc-50"
-            >
-              Templates
-            </a>{" "}
-            or the{" "}
-            <a
-              href="https://nextjs.org/learn?utm_source=create-next-app&utm_medium=appdir-template-tw&utm_campaign=create-next-app"
-              className="font-medium text-zinc-950 dark:text-zinc-50"
-            >
-              Learning
-            </a>{" "}
-            center.
-          </p>
-        </div>
-        <div className="flex flex-col gap-4 text-base font-medium sm:flex-row">
-          <a
-            className="flex h-12 w-full items-center justify-center gap-2 rounded-full bg-foreground px-5 text-background transition-colors hover:bg-[#383838] dark:hover:bg-[#ccc] md:w-[158px]"
-            href="https://vercel.com/new?utm_source=create-next-app&utm_medium=appdir-template-tw&utm_campaign=create-next-app"
-            target="_blank"
-            rel="noopener noreferrer"
-          >
-            <Image
-              className="dark:invert h-[14px] w-4"
-              src="/vercel.svg"
-              alt="Vercel logomark"
-              width={16}
-              height={14}
-            />
-            Deploy Now
-          </a>
-          <a
-            className="flex h-12 w-full items-center justify-center rounded-full border border-solid border-black/[.08] px-5 transition-colors hover:border-transparent hover:bg-black/[.04] dark:border-white/[.145] dark:hover:bg-[#1a1a1a] md:w-[158px]"
-            href="https://nextjs.org/docs?utm_source=create-next-app&utm_medium=appdir-template-tw&utm_campaign=create-next-app"
-            target="_blank"
-            rel="noopener noreferrer"
-          >
-            Documentation
-          </a>
-        </div>
-      </main>
-    </div>
-  );
+import dynamic from 'next/dynamic';
+import {useEffect,useState} from 'react';
+import {Activity,ArrowRight,BarChart3,BrainCircuit,ChartNoAxesCombined,ChevronRight,GraduationCap,GitBranch,LayoutDashboard,Menu,ScanEye,Sparkles,X} from 'lucide-react';
+import {analyseMatch} from '../lib/match-intelligence';
+import {demos,type Demo} from '../lib/formats';
+import {createMatch,nextBall,type Match} from '../lib/cricket-engine';
+
+const loadingFeature=()=><div className="panel feature-loading" role="status">Loading cricket intelligence…</div>;
+const PlayerIntelligence=dynamic(()=>import('../components/PlayerIntelligence'),{loading:loadingFeature});
+const CricketTutor=dynamic(()=>import('../components/CricketTutor'),{loading:loadingFeature});
+const WhatIfSimulator=dynamic(()=>import('../components/WhatIfSimulator'),{loading:loadingFeature});
+const TacticalVision=dynamic(()=>import('../components/TacticalVision'),{loading:loadingFeature});
+const LiveMatchCentre=dynamic(()=>import('../components/LiveMatchCentre'),{loading:loadingFeature});
+const MatchExplorer=dynamic(()=>import('../components/MatchExplorer'),{loading:loadingFeature});
+
+const nav=[
+ {name:'Explore Matches',icon:LayoutDashboard},
+ {name:'Overview',icon:BarChart3},
+ {name:'Live Match Centre',icon:Activity},
+ {name:'AI Tactical Vision',icon:ScanEye},
+ {name:'Cricket Tutor',icon:GraduationCap},
+ {name:'What-If Simulator',icon:GitBranch},
+ {name:'Player Intelligence',icon:ChartNoAxesCombined}
+];
+
+function dashboardMetrics(match:Match){
+ const intelligence=analyseMatch(match);
+ const target=Math.max(match.target,1);
+ const chaseProgress=match.runs/target;
+ const inningsProgress=match.balls/Math.max(match.cap,1);
+ const wicketFactor=(10-match.wickets)/10;
+ const illustrativeChance=Math.round(Math.max(2,Math.min(98,50+(chaseProgress-inningsProgress)*42+(wicketFactor-0.8)*18)));
+ const pressure=match.format==='Test'?null:intelligence.required===null||intelligence.current===null?null:intelligence.required-intelligence.current;
+ const events=match.events.slice(-18);
+ const points=[{balls:0,runs:0},...events.map(event=>({balls:event.balls,runs:event.runs}))];
+ const maxBalls=Math.max(match.cap,1);
+ const chartPoints=points.map(point=>`${30+(point.balls/maxBalls)*360},${126-(Math.min(point.runs,target)/target)*100}`).join(' ');
+ return {intelligence,illustrativeChance,pressure,points:chartPoints,events};
+}
+
+function Overview({match,select}:{match:Match;select:(name:string)=>void}){
+ const metrics=dashboardMetrics(match);
+ const lastEvent=metrics.events.at(-1);
+ const turningPoints=match.events.filter(event=>event.outcome==='W'||event.outcome===4||event.outcome===6).slice(-3).reverse();
+ const quickAccess=nav.filter(item=>item.name!=='Overview');
+ const winTone=metrics.illustrativeChance>=60?'positive':metrics.illustrativeChance<=40?'caution':'';
+ return <div className="overview">
+  <section className="dashboard-intro">
+   <div><span className="eyebrow"><Sparkles size={15}/> MATCHMIND AI · BEYOND THE SCOREBOARD</span><h1>Read the match,<br/><em>not just the score.</em></h1><p>Cricket intelligence built around the state of this demonstration match.</p></div>
+   <div className="intro-status"><span className="demo-mark"><span/> DEMO SIMULATION</span><strong>{match.result?'Completed':match.events.length?'In progress':'Ready to play'}</strong><small>Fictional, deterministic match data</small><button className="primary" onClick={()=>select('Live Match Centre')}>Open live match centre <ArrowRight size={16}/></button></div>
+  </section>
+
+  <section className="dashboard-score panel" aria-label="Current match score">
+   <div className="dashboard-score-head"><div><small>{match.format} · CHASE</small><h2>{match.battingTeam} <span>vs</span> {match.bowlingTeam}</h2></div><span className="demo-badge">SIMULATED DATA</span></div>
+   <div className="dashboard-score-main"><strong>{match.runs}<span>/{match.wickets}</span></strong><div><b>{Math.floor(match.balls/6)}.{match.balls%6} <small>overs</small></b><small>{match.result||`${Math.max(0,match.target-match.runs)} runs needed from ${Math.max(0,match.cap-match.balls)} balls`}</small></div><button className="text-action" onClick={()=>select('Live Match Centre')}>Scorecard <ArrowRight size={15}/></button></div>
+   <div className="dashboard-progress"><span style={{width:`${Math.min(100,match.runs/Math.max(match.target,1)*100)}%`}}/></div>
+  </section>
+
+  <section className="overview-metrics" aria-label="Match metrics">
+   <article className="metric-tile"><small>Current run rate</small><strong>{metrics.intelligence.current?.toFixed(2)||'—'}</strong><span>Runs per over</span></article>
+   <article className="metric-tile"><small>Required run rate</small><strong>{metrics.intelligence.required?.toFixed(2)||'—'}</strong><span>{match.format==='Test'?'Test-session demo':'To reach the target'}</span></article>
+   <article className="metric-tile"><small>Match pressure</small><strong className={metrics.pressure!==null&&metrics.pressure>0?'caution':''}>{metrics.pressure===null?'Not applicable':metrics.pressure>0?`+${metrics.pressure.toFixed(2)}`:metrics.pressure.toFixed(2)}</strong><span>{metrics.pressure===null?'No chase-rate comparison':metrics.pressure>0?'Required rate above current':'Current rate meets required rate'}</span></article>
+   <article className={`metric-tile ${winTone}`}><small>Win probability · simulation</small><strong>{match.result?(match.result.startsWith(match.battingTeam)?'100':'0'):`${metrics.illustrativeChance}%`}</strong><span>Illustrative score-state estimate, not a prediction</span></article>
+  </section>
+
+  <section className="overview-grid">
+   <article className="panel momentum-panel"><div className="paneltop"><div><small>RUNS VS TARGET</small><h3>Match momentum</h3></div><span className="demo-badge">DEMO</span></div><div className="momentum-chart"><svg viewBox="0 0 420 150" role="img" aria-label="Simulated cumulative score compared with target pace"><line x1="30" y1="126" x2="390" y2="126"/><line x1="30" y1="26" x2="30" y2="126"/><line className="target-line" x1="30" y1="26" x2="390" y2="26"/><polyline points={metrics.points}/><circle cx={metrics.points.split(' ').at(-1)?.split(',')[0]} cy={metrics.points.split(' ').at(-1)?.split(',')[1]} r="4"/></svg><div className="chart-axis"><span>0 overs</span><span>{match.format==='Test'?'Session':`${match.cap/6} overs`}</span></div></div><p>Deterministic replay score compared with the target. No live feed or real match prediction.</p></article>
+   <article className="panel insight-panel"><div className="paneltop"><div><small>RULE-BASED · DEMO DATA</small><h3>AI match insights</h3></div><BrainCircuit size={19}/></div><p>{metrics.intelligence.situation}</p><div className="insight-facts"><span>{metrics.intelligence.dots} recent dots</span><span>{metrics.intelligence.boundaries} recent boundaries</span><span>{10-match.wickets} wickets in hand</span></div><button className="text-action" onClick={()=>select('Live Match Centre')}>Explore match intelligence <ArrowRight size={15}/></button></article>
+  </section>
+
+  <section className="overview-grid overview-lower">
+   <article className="panel"><div className="paneltop"><div><small>RECENT EVENTS</small><h3>Turning points</h3></div><button className="text-action" onClick={()=>select('Live Match Centre')}>All deliveries <ArrowRight size={14}/></button></div>{turningPoints.length? <ul className="turning-list">{turningPoints.map(event=><li key={event.id}><strong>{event.outcome==='W'?'WICKET':`${event.outcome} RUNS`}</strong><span>{event.over}</span><p>{event.text}</p></li>)}</ul>:<p>{lastEvent?`Latest delivery: ${lastEvent.text}`:'Turning points will appear as the demo match progresses.'}</p>}</article>
+   <article className="panel quick-panel"><div className="paneltop"><div><small>YOUR WORKSPACE</small><h3>Quick access</h3></div></div><div className="quick-grid">{quickAccess.map(item=><button key={item.name} title={`Open ${item.name}`} onClick={()=>select(item.name)}><item.icon size={18}/><span>{item.name}</span><ChevronRight size={15}/></button>)}</div></article>
+  </section>
+  <p className="demo-disclaimer">DEMO MODE · All scores, player names and match events in this workspace are generated or fictional. No live match data is shown.</p>
+ </div>;
+}
+
+export default function Home(){
+ const [active,setActive]=useState('Overview');
+ const [menu,setMenu]=useState(false);
+ const [match,setMatch]=useState(()=>createMatch());
+ const [demo,setDemo]=useState<Demo>(demos[0]);
+ const [playing,setPlaying]=useState(false);
+ const [speed,setSpeed]=useState(1);
+
+ useEffect(()=>{
+  if(!playing||match.result)return;
+  const timer=setInterval(()=>setMatch(nextBall),1200/speed);
+  return()=>clearInterval(timer);
+ },[playing,speed,match.result]);
+
+ useEffect(()=>{
+  if(!menu)return;
+  const closeOnEscape=(event:KeyboardEvent)=>{if(event.key==='Escape')setMenu(false);};
+  window.addEventListener('keydown',closeOnEscape);
+  return()=>window.removeEventListener('keydown',closeOnEscape);
+ },[menu]);
+
+ function choose(name:string){
+  setActive(name);
+  setMenu(false);
+  if(name==='Explore Matches'||name==='What-If Simulator'||name==='Cricket Tutor'||name==='Player Intelligence'||name==='Overview')setPlaying(false);
+ }
+
+ const headerStatus=active==='Explore Matches'?'DEMO MATCH LIBRARY':`${match.battingTeam} · ${match.format} · DEMO`;
+
+ return <div className="shell">
+  {menu&&<button className="nav-backdrop" aria-label="Close navigation" onClick={()=>setMenu(false)}/>}
+  <aside id="primary-navigation" className={`sidebar ${menu?'open':''}`} aria-label="Primary navigation">
+   <button className="drawer-close" onClick={()=>setMenu(false)} aria-label="Close navigation"><X size={20}/></button>
+   <div className="brand"><div className="logo"><BrainCircuit/></div><div>MatchMind <b>AI</b><small>BEYOND THE SCOREBOARD</small></div></div>
+   <div className="navlabel">WORKSPACE</div>
+   <nav className="nav-list">{nav.map(item=><button key={item.name} title={item.name} aria-current={active===item.name?'page':undefined} className={`nav ${active===item.name?'selected':''}`} onClick={()=>choose(item.name)}><item.icon size={19}/><span>{item.name}</span><ChevronRight size={14}/></button>)}</nav>
+   <div className="sidefoot"><span className="demo-mark"><span/> DEMO WORKSPACE</span><small>Simulated cricket intelligence · No live data</small></div>
+  </aside>
+  <main>
+   <header className="app-header">
+    <div className="headerleft"><button className="mobile" onClick={()=>setMenu(!menu)} aria-label="Open navigation" aria-expanded={menu} aria-controls="primary-navigation">{menu?<X/>:<Menu/>}</button><div><small>WORKSPACE / CRICKET</small><h2>{active}</h2></div></div>
+    <span className="status"><i/> {headerStatus}</span>
+   </header>
+   {active==='Explore Matches'?<MatchExplorer select={selected=>{setPlaying(false);setDemo(selected);setMatch(createMatch(selected));setActive('Live Match Centre')}}/>:
+    active==='Overview'?<Overview match={match} select={choose}/>:
+    active==='Live Match Centre'?<LiveMatchCentre key={match.id} match={match} playing={playing&&!match.result} speed={speed} toggle={()=>setPlaying(!playing)} advance={()=>{setPlaying(false);setMatch(nextBall)}} reset={()=>{setPlaying(false);setMatch(createMatch(demo))}} setSpeed={setSpeed}/>:
+    active==='AI Tactical Vision'?<TacticalVision key={match.id} match={match} playing={playing&&!match.result} toggle={()=>setPlaying(!playing)} advance={()=>{setPlaying(false);setMatch(nextBall)}} reset={()=>{setPlaying(false);setMatch(createMatch(demo))}}/>:
+    active==='Cricket Tutor'?<CricketTutor key={match.id} match={match}/>:
+    active==='What-If Simulator'?<WhatIfSimulator key={match.events.length} match={match} advance={()=>{setPlaying(false);setMatch(nextBall)}}/>:
+    active==='Player Intelligence'?<PlayerIntelligence key={match.id} match={match}/>:
+    <Overview match={match} select={choose}/>}
+   <footer>MatchMind AI · Fictional match replay · No live sports feed</footer>
+  </main>
+ </div>;
 }

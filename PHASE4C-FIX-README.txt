@@ -1,0 +1,1 @@
+Stop Next.js. Extract into frontend-premium and replace route.ts. Keep .env.local; optionally set GEMINI_MODEL=auto. Restart npm run dev. Model discovery uses your existing key. No dependencies required. Never share your API key. Live API access not tested.

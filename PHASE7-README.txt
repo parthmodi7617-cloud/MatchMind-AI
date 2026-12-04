@@ -1,0 +1,1 @@
+Extract into frontend-premium, not src. Replace src/app/page.tsx; other files are new. Keep .env.local and Phase 6 input fix. Run npx tsc --noEmit then npm run dev. Play some deliveries, open Player Intelligence, choose batter/bowler and analyze. No historical dataset or pace/spin splits; only simulated evidence. API errors are shown explicitly.

@@ -1,0 +1,272 @@
+import {normalize,type VideoAnalysisResult} from '../../../lib/video-analysis';
+
+export const maxDuration=300;
+
+const FALLBACK_MODELS=['gemini-3.8-flash','gemini-3.7-flash','gemini-3.6-flash'];
+const CACHE_DURATION=5*60*1000;
+const MAX_VIDEO_BYTES=100*1024*1024;
+const MAX_DURATION_SECONDS=60*60;
+const INLINE_VIDEO_BYTES=14*1024*1024;
+const INLINE_DURATION_SECONDS=60;
+const TRANSIENT_RETRIES=1;
+const MODEL_LIST_TIMEOUT=10000;
+const PROVIDER_TIMEOUT=30000;
+const GENERATE_TIMEOUT=180000;
+const FILE_PROCESSING_TIMEOUT=120000;
+let modelCache:{expiresAt:number;models:Set<string>}|undefined;
+
+type ProviderFailure={status:number;message:string;body:string;retryAfter:string|null};
+type GeminiMime='video/mp4'|'video/webm'|'video/mov';
+type UploadedGeminiFile={name:string;uri:string;mimeType:GeminiMime};
+type AnalysisEvent={type:'stage';message:string}|{type:'model';model:string}|{type:'result';model:string;analysis:VideoAnalysisResult}|{type:'error';status:number;error:string};
+
+function sanitizeProviderText(text:string,key:string){
+ return text.replaceAll(key,'[REDACTED]').replace(/AIza[\w-]{20,}/g,'[REDACTED]').replace(/Bearer\s+[^\s"']+/gi,'Bearer [REDACTED]').slice(0,2000);
+}
+
+async function responseBody(response:Response,key:string):Promise<{body:string;message:string}>{
+ const body=sanitizeProviderText(await response.text(),key);
+ let message=body;
+ try{const parsed=JSON.parse(body);if(typeof parsed?.error?.message==='string')message=parsed.error.message;}catch{}
+ return {body,message:message.slice(0,1000)};
+}
+
+function providerFailure(response:Response,detail:{body:string;message:string}):ProviderFailure{
+ return {status:response.status,message:detail.message,body:detail.body,retryAfter:response.headers.get('retry-after')};
+}
+
+function logProviderFailure(label:string,model:string|undefined,failure:ProviderFailure){
+ console.error(`[video-analysis] ${label}`,JSON.stringify({model,status:failure.status,body:failure.body}));
+}
+
+async function discoverCompatibleModels(key:string,primary:string):Promise<string[]>{
+ if(modelCache&&modelCache.expiresAt>Date.now())return [primary,...FALLBACK_MODELS].filter((model,index,all)=>all.indexOf(model)===index&&modelCache!.models.has(model));
+ const available=new Set<string>();
+ let pageToken='';
+ for(let page=0;page<4;page++){
+  const url=new URL('https://generativelanguage.googleapis.com/v1beta/models');
+  url.searchParams.set('pageSize','1000');
+  if(pageToken)url.searchParams.set('pageToken',pageToken);
+  const response=await fetch(url,{headers:{'x-goog-api-key':key},signal:AbortSignal.timeout(MODEL_LIST_TIMEOUT)});
+  if(!response.ok){
+   const detail=await responseBody(response,key);
+   const failure=providerFailure(response,detail);
+   logProviderFailure('Gemini model discovery failed',undefined,failure);
+   throw failure;
+  }
+  const data=await response.json() as {models?:{name?:string;supportedGenerationMethods?:string[]}[];nextPageToken?:string};
+  for(const entry of data.models||[]){
+   const name=entry.name?.replace(/^models\//,'');
+   if(name&&entry.supportedGenerationMethods?.includes('generateContent'))available.add(name);
+  }
+  pageToken=data.nextPageToken||'';
+  if(!pageToken)break;
+ }
+ modelCache={expiresAt:Date.now()+CACHE_DURATION,models:available};
+ return [primary,...FALLBACK_MODELS].filter((model,index,all)=>all.indexOf(model)===index&&available.has(model));
+}
+
+function retryDelay(retryAfter:string|null,retry:number):number{
+ if(retryAfter){
+  const seconds=Number(retryAfter);
+  const requested=Number.isFinite(seconds)?seconds*1000:Date.parse(retryAfter)-Date.now();
+  if(Number.isFinite(requested)&&requested>=0)return requested<=8000?requested:-1;
+ }
+ return Math.min(800,250*2**retry)+Math.floor(Math.random()*200);
+}
+
+function errorMessage(status:number,detail:string,model='Gemini'):string{
+ const suffix=detail?` Provider detail: ${detail}`:'';
+ if(status===400)return `Gemini rejected the video request (HTTP 400).${suffix}`;
+ if(status===401)return `Gemini rejected the API credentials (HTTP 401). Check GEMINI_API_KEY.${suffix}`;
+ if(status===403)return `Gemini denied access to this model or API (HTTP 403). Check project permissions.${suffix}`;
+ if(status===404)return `${model} is unavailable (HTTP 404).${suffix}`;
+ if(status===429)return `Gemini quota or request limit was reached (HTTP 429). Check quota and retry later.${suffix}`;
+ if(status===503)return `Gemini is temporarily unavailable (HTTP 503).${suffix}`;
+ return `Gemini request failed (HTTP ${status}).${suffix}`;
+}
+
+function geminiMimeType(mimeType:string):GeminiMime|null{
+ if(mimeType==='video/mp4'||mimeType==='video/webm')return mimeType;
+ if(mimeType==='video/quicktime')return 'video/mov';
+ return null;
+}
+
+async function hasValidSignature(file:File,mimeType:GeminiMime):Promise<boolean>{
+ const header=new Uint8Array(await file.slice(0,12).arrayBuffer());
+ if(mimeType==='video/webm')return header.length>=4&&header[0]===0x1a&&header[1]===0x45&&header[2]===0xdf&&header[3]===0xa3;
+ return header.length>=8&&String.fromCharCode(...header.slice(4,8))==='ftyp';
+}
+
+async function validateVideoRequest(req:Request):Promise<{file:File;mimeType:GeminiMime;duration:number}>{
+ const declaredLength=Number(req.headers.get('content-length'));
+ if(Number.isFinite(declaredLength)&&declaredLength>MAX_VIDEO_BYTES+1024*1024)throw Object.assign(new Error('Video exceeds the 100 MB upload limit.'),{status:413});
+ let form:FormData;
+ try{form=await req.formData();}catch{throw Object.assign(new Error('Upload the video as multipart form data.'),{status:400});}
+ const uploaded=form.get('video');
+ if(!(uploaded instanceof File)||uploaded.size===0)throw Object.assign(new Error('Choose a video file to analyze.'),{status:400});
+ if(uploaded.size>MAX_VIDEO_BYTES)throw Object.assign(new Error('Video exceeds the 100 MB upload limit.'),{status:413});
+ const mimeType=geminiMimeType(String(form.get('mimeType')||uploaded.type));
+ if(!mimeType)throw Object.assign(new Error('Use an MP4, WebM, or QuickTime video.'),{status:415});
+ if(!await hasValidSignature(uploaded,mimeType))throw Object.assign(new Error('The uploaded file does not match a supported video format.'),{status:415});
+ const duration=Number(form.get('duration'));
+ if(!Number.isFinite(duration)||duration<=0)throw Object.assign(new Error('Video duration could not be read. Wait for the preview to load, then try again.'),{status:422});
+ if(duration>MAX_DURATION_SECONDS)throw Object.assign(new Error('Videos must be 60 minutes or shorter.'),{status:413});
+ return {file:uploaded,mimeType,duration};
+}
+
+async function uploadToGemini(file:File,mimeType:GeminiMime,key:string,signal:AbortSignal,onUploaded:(file:UploadedGeminiFile)=>void):Promise<UploadedGeminiFile>{
+ const start=await fetch('https://generativelanguage.googleapis.com/upload/v1beta/files',{method:'POST',headers:{'x-goog-api-key':key,'X-Goog-Upload-Protocol':'resumable','X-Goog-Upload-Command':'start','X-Goog-Upload-Header-Content-Length':String(file.size),'X-Goog-Upload-Header-Content-Type':mimeType,'Content-Type':'application/json'},body:JSON.stringify({file:{display_name:file.name.slice(0,100)}}),signal:AbortSignal.any([signal,AbortSignal.timeout(PROVIDER_TIMEOUT)])});
+ if(!start.ok){const detail=await responseBody(start,key);const failure=providerFailure(start,detail);logProviderFailure('Gemini Files API upload initialization failed',undefined,failure);throw failure;}
+ const uploadUrl=start.headers.get('x-goog-upload-url');
+ if(!uploadUrl)throw Object.assign(new Error('Gemini Files API did not return an upload URL.'),{status:502});
+ let parsedUrl:URL;
+ try{parsedUrl=new URL(uploadUrl);}catch{throw Object.assign(new Error('Gemini Files API returned an invalid upload URL.'),{status:502});}
+ if(parsedUrl.protocol!=='https:'||parsedUrl.hostname!=='generativelanguage.googleapis.com')throw Object.assign(new Error('Gemini Files API returned an untrusted upload URL.'),{status:502});
+ const bytes=Buffer.from(await file.arrayBuffer());
+ const uploaded=await fetch(parsedUrl,{method:'POST',headers:{'Content-Length':String(bytes.byteLength),'X-Goog-Upload-Offset':'0','X-Goog-Upload-Command':'upload, finalize'},body:bytes,signal:AbortSignal.any([signal,AbortSignal.timeout(PROVIDER_TIMEOUT)])});
+ if(!uploaded.ok){const detail=await responseBody(uploaded,key);const failure=providerFailure(uploaded,detail);logProviderFailure('Gemini Files API upload failed',undefined,failure);throw failure;}
+ const payload=await uploaded.json() as {file?:{name?:string;uri?:string;state?:string}};
+ const resource=payload.file;
+ if(!resource?.name||!/^files\/[A-Za-z0-9._-]+$/.test(resource.name))throw Object.assign(new Error('Gemini Files API returned invalid file metadata.'),{status:502});
+ const uploadedFile={name:resource.name,uri:resource.uri||'',mimeType};
+ onUploaded(uploadedFile);
+ return await waitForReadyFile(uploadedFile,key,signal);
+}
+
+async function waitForReadyFile(file:UploadedGeminiFile,key:string,signal:AbortSignal):Promise<UploadedGeminiFile>{
+ const deadline=Date.now()+FILE_PROCESSING_TIMEOUT;
+ while(Date.now()<deadline){
+  const response=await fetch(`https://generativelanguage.googleapis.com/v1beta/${file.name}`,{headers:{'x-goog-api-key':key},signal:AbortSignal.any([signal,AbortSignal.timeout(PROVIDER_TIMEOUT)])});
+  if(!response.ok){const detail=await responseBody(response,key);const failure=providerFailure(response,detail);logProviderFailure('Gemini file status check failed',undefined,failure);throw failure;}
+  const resource=await response.json() as {name?:string;uri?:string;state?:string;error?:{message?:string}};
+  if(resource.state==='ACTIVE'){
+   if(!resource.uri)throw Object.assign(new Error('Gemini file became active without a video URI.'),{status:502});
+   return {...file,uri:resource.uri};
+  }
+  if(resource.state==='FAILED')throw Object.assign(new Error(resource.error?.message||'Gemini could not process this video.'),{status:422});
+  if(resource.state!=='PROCESSING')throw Object.assign(new Error(`Unexpected Gemini file state: ${resource.state||'unknown'}.`),{status:502});
+  await new Promise(resolve=>setTimeout(resolve,2000));
+ }
+ throw Object.assign(new Error('Gemini video processing timed out. Try a shorter clip.'),{status:503});
+}
+
+async function deleteGeminiFile(file:UploadedGeminiFile,key:string){
+ try{
+  const response=await fetch(`https://generativelanguage.googleapis.com/v1beta/${file.name}`,{method:'DELETE',headers:{'x-goog-api-key':key},signal:AbortSignal.timeout(PROVIDER_TIMEOUT)});
+  if(!response.ok){const detail=await responseBody(response,key);const failure=providerFailure(response,detail);logProviderFailure('Gemini temporary video cleanup failed',undefined,failure);}
+ }catch(error){console.error('[video-analysis] Gemini temporary video cleanup failed',sanitizeProviderText(error instanceof Error?error.message:'Unknown error',key));}
+}
+
+function promptFor(duration:number){
+ return `Study the complete ${duration.toFixed(1)}-second cricket video before writing a single final report. First inspect the full sequence, then perform a distinct visual verification pass over each major claim, and only then return the final JSON. Bowling handedness is a critical verified field: inspect the bowler's full run-up, delivery stride, shoulder/torso rotation, bowling-arm path, release and follow-through across the sequence. Identify the anatomical arm that releases the ball, never infer anatomy from screen-left/screen-right, and account for front-facing, rear-facing and side-on camera views. Do not assume a right-arm bowler. Return exactly Left-arm, Right-arm, or Cannot reliably determine. A Left-arm/Right-arm label requires a precise video timestamp and evidence that clearly connects the anatomical arm to the release; otherwise use Cannot reliably determine, Low confidence, and explain why. For batting handedness, examine stance, visible grip, shoulder orientation and shot execution; return Left-handed, Right-handed or Unknown, and use Unknown when evidence is insufficient. Verify the following throughout the clip: bowling action, delivery release, ball trajectory, pitch location, bat-ball contact, shot type, runs scored, wicket events and visible fielding positions. For every major observation return category, detected observation, supporting visual evidence, timestamp in seconds or null when it cannot be timed, and qualitative confidence exactly High, Medium or Low. High requires clear, direct, unobstructed evidence; never output confidence percentages. If observations or viewpoints contradict each other, resolve using the clearest visual evidence or mark the claim uncertain and explain the conflict. Keep the handedness value consistent in the summary, events, tactical discussion and beginner explanation; if it is uncertain, do not call the bowler left-arm or right-arm anywhere else. Return valid JSON with exactly these top-level keys: videoSummary (string); events (array of {timestamp:number,type:string,title:string,description:string,evidence:string,interpretation:string}); batting ({observations:string[],evidence:string[]}); bowling ({observations:string[],evidence:string[]}); fielding ({observations:string[],evidence:string[]}); scoringGaps (string[]); tactics ({strategies:string[],effectiveness:string[],alternatives:string[]}); keyMoments (array of the same event objects); beginnerExplanation (string); recommendations ({batting:string[],bowling:string[],fielding:string[]}); limitations (string[]); verification ({bowlingHandedness:{value:string,observation:string,evidence:string,timestamp:number|null,confidence:string},battingHandedness:{value:string,observation:string,evidence:string,timestamp:number|null,confidence:string},observations:array of {category:string,observation:string,evidence:string,timestamp:number|null,confidence:string},conflicts:string[]}). Include meaningful deliveries, shots, wickets, catches, boundaries, appeals and other match events only when supported by the complete video. Key moments must be cricket events, not frame samples. Use correct cricket terms. Discuss batting stance, grip only if visible, footwork, backlift, selection, timing, balance and follow-through only when established. Discuss bowling run-up, action, release, line, length, movement and follow-through only when visually identifiable. Describe only fielders actually visible; do not infer off-camera players or exact field coordinates. Separate observations from tactical interpretations. Recommendations must be evidence-based or clearly conditional. Never invent player identities, ball speed, spin rate, exact trajectory, delivery type, pitch point, contact, run count, wicket, or field position. If the clip is not cricket, say so and do not invent cricket events. Make the summary, event list, handedness references and beginner explanation mutually consistent. Keep the beginner explanation simple. Return JSON only.`;
+}
+
+function makeParts(prompt:string,mimeType:GeminiMime,model:string,inlineData?:string,fileUri?:string){
+ const videoPart=inlineData?{inlineData:{mimeType,data:inlineData}}:{fileData:{mimeType,fileUri}};
+ const supportsAgenticVideo=model==='gemini-3.8-flash'||model==='gemini-3.6-flash';
+ const videoProcessing=supportsAgenticVideo?{mediaProcessing:'AGENTIC'}:{};
+ const mediaResolution=supportsAgenticVideo?{mediaResolution:{level:'MEDIA_RESOLUTION_HIGH'}}:{};
+ const videoInput={...videoPart,...videoProcessing,...mediaResolution};
+ return [videoInput,{text:prompt}];
+}
+
+function mapOutput(payload:unknown):string{
+ const data=payload as {candidates?:{content?:{parts?:{text?:string;thought?:boolean}[]}}[]};
+ return data.candidates?.[0]?.content?.parts?.filter(part=>!part.thought).map(part=>part.text||'').join('')||'';
+}
+
+export async function POST(req:Request){
+ const key=process.env.GEMINI_API_KEY?.trim();
+ if(!key)return Response.json({error:'Configure GEMINI_API_KEY in .env.local'},{status:503});
+ let video:{file:File;mimeType:GeminiMime;duration:number};
+ try{video=await validateVideoRequest(req);}
+ catch(error){const failure=error as Error&{status?:number};return Response.json({error:failure.message||'Invalid video upload.'},{status:failure.status||400});}
+ const primary=(process.env.GEMINI_MODEL||'gemini-3.8-flash').replace(/^models\//,'').trim();
+ let models:string[];
+ try{models=await discoverCompatibleModels(key,primary);}
+ catch(error){const failure=error as ProviderFailure;const status=[400,401,403,429].includes(failure.status)?failure.status:503;return Response.json({error:errorMessage(failure.status||503,failure.message||'Unable to verify available models.',primary)},{status});}
+ if(!models.length)return Response.json({error:'No configured Gemini model is currently available with generateContent support.'},{status:503});
+
+ const encoder=new TextEncoder();
+ const stream=new ReadableStream<Uint8Array>({start(controller){
+  const emit=(event:AnalysisEvent)=>controller.enqueue(encoder.encode(`${JSON.stringify(event)}\n`));
+  void (async()=>{
+   let temporaryFile:UploadedGeminiFile|undefined;
+   try{
+    const useFilesApi=video.file.size>INLINE_VIDEO_BYTES||video.duration>INLINE_DURATION_SECONDS;
+    let inlineData:string|undefined;
+    if(useFilesApi){
+     emit({type:'stage',message:'Uploading complete video to Gemini Files…'});
+   temporaryFile=await uploadToGemini(video.file,video.mimeType,key,req.signal,file=>{temporaryFile=file;});
+     emit({type:'stage',message:'Video is ready. Analyzing its full timeline…'});
+    }else{
+     emit({type:'stage',message:'Preparing complete video for inline analysis…'});
+     inlineData=Buffer.from(await video.file.arrayBuffer()).toString('base64');
+    }
+    let lastFailure:ProviderFailure|undefined;
+    for(const model of models){
+     emit({type:'model',model});
+        const parts=makeParts(promptFor(video.duration),video.mimeType,model,inlineData,temporaryFile?.uri);
+        const body=JSON.stringify({contents:[{parts}],generationConfig:{responseMimeType:'application/json',temperature:0.2,maxOutputTokens:8192}});
+     for(let retry=0;retry<=TRANSIENT_RETRIES;retry++){
+         if(req.signal.aborted)return;
+      let response:Response;
+      try{
+       response=await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`,{method:'POST',headers:{'Content-Type':'application/json','x-goog-api-key':key},body,signal:AbortSignal.any([req.signal,AbortSignal.timeout(GENERATE_TIMEOUT)])});
+      }catch(error){
+          if(req.signal.aborted)return;
+       lastFailure={status:503,message:error instanceof Error?error.message:'Network error',body:'',retryAfter:null};
+       if(retry<TRANSIENT_RETRIES){await new Promise(resolve=>setTimeout(resolve,retryDelay(null,retry)));continue;}
+       break;
+      }
+      if(response.ok){
+       try{
+        const output=mapOutput(await response.json());
+        const analysis=normalize(JSON.parse(output),video.duration);
+        emit({type:'result',model,analysis});
+        controller.close();
+        return;
+       }catch(error){
+        console.error('[video-analysis] Gemini returned invalid analysis',JSON.stringify({model,error:error instanceof Error?error.message:'Invalid response'}));
+        emit({type:'error',status:502,error:'Gemini returned an unreadable analysis. No analysis was generated; try again.'});
+        controller.close();
+        return;
+       }
+      }
+      const detail=await responseBody(response,key);
+      lastFailure=providerFailure(response,detail);
+      logProviderFailure('Gemini generateContent failed',model,lastFailure);
+      if([400,401,403,429].includes(response.status)){
+       emit({type:'error',status:response.status,error:errorMessage(response.status,detail.message,model)});
+       controller.close();
+       return;
+      }
+      const transient=[408,500,502,503,504].includes(response.status);
+      if(transient&&retry<TRANSIENT_RETRIES){
+       const delay=retryDelay(lastFailure.retryAfter,retry);
+       if(delay>=0){await new Promise(resolve=>setTimeout(resolve,delay));continue;}
+      }
+      break;
+     }
+    }
+    const last=lastFailure;
+    const detail=last?.message||'All discovered compatible models failed.';
+    const message=last&&[401,403,429].includes(last.status)?errorMessage(last.status,detail,models.at(-1)||primary):`Gemini video analysis is temporarily unavailable. No compatible model completed the request. ${last?`Last provider response: HTTP ${last.status}. ${detail}`:''}`;
+    emit({type:'error',status:last&&[400,401,403,429].includes(last.status)?last.status:503,error:message});
+    controller.close();
+   }catch(error){
+      if(req.signal.aborted)return;
+    const failure=error as Error&{status?:number;message:string};
+    const status=failure.status||503;
+    const message=failure.status?errorMessage(status,sanitizeProviderText(failure.message,key)):`Video analysis failed: ${sanitizeProviderText(failure.message,key)}`;
+    console.error('[video-analysis] Native video processing failed',sanitizeProviderText(failure.message,key));
+    emit({type:'error',status,error:message});
+    controller.close();
+   }finally{
+    if(temporaryFile)await deleteGeminiFile(temporaryFile,key);
+   }
+  })();
+ }});
+ return new Response(stream,{headers:{'Content-Type':'application/x-ndjson; charset=utf-8','Cache-Control':'no-store, no-transform','X-Content-Type-Options':'nosniff'}});
+}

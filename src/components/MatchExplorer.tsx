@@ -1,0 +1,4 @@
+'use client';
+import {useState} from 'react';
+import {demos,type Demo} from '../lib/formats';
+export default function MatchExplorer({select}:{select:(d:Demo)=>void}){const [format,F]=useState('All');return <section className="panel"><div className="eyebrow">INTERACTIVE DEMONSTRATION</div><h1>Explore matches</h1><p>Fixed fictional replays, always available for learning and evaluation.</p><div className="simulation-controls">{['All','T20','ODI','Test','T10'].map(x=><button key={x} aria-pressed={format===x} onClick={()=>F(x)}>{x}</button>)}</div><div className="modulegrid">{demos.filter(d=>format==='All'||d.format===format).map(d=><button className="panel module" key={d.id} onClick={()=>select(d)}><small>{d.competition} · {d.format}</small><h3>{d.a} vs {d.b}</h3><p>Fictional replay · Open intelligence suite</p></button>)}</div></section>}

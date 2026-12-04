@@ -1,0 +1,1 @@
+Live sports integration removed. No RapidAPI or CricAPI requests are made. Old live routes are intentionally replaced with HTTP 410 responses so extracting over a previous version disables them too.
