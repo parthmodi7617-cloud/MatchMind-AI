@@ -15,7 +15,6 @@ const steps = [
  ['Player Intelligence','Know your players','Explore available player statistics, strengths and matchups.','PLAYER → STATS → INSIGHT','◇'],
  ['Catch Me Up','Missed the action?','Open the recap to understand what has happened in the match so far.','RECAP → KEY MOMENTS','↶'],
  ['Predict Next Over','Make your prediction','Choose your prediction before the next over and check your result.','PREDICT → PLAY → SCORE','⚡'],
- ['Moment of the Match','Find the turning point','Explore important match moments and why they matter.','MOMENT → IMPACT','✦'],
  ['Group Watch','Enjoy cricket together','Create or join a room using its code and compare scores with friends.','ROOM → INVITE → COMPETE','♧'],
  ['Game Mode','Play along','Explore the available cricket fan challenges and test your match knowledge.','PLAY → CHALLENGE → SCORE','⚡'],
  ['Glance Mode','Just the essentials','Open a simplified match view when you only need the important information.','GLANCE → FOLLOW','◫'],
