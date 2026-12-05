@@ -21,7 +21,7 @@ function restorePicks(value:unknown):Pick[]{
  return value.filter((item):item is Pick=>!!item&&typeof item==='object'&&typeof item.id==='string'&&Number.isInteger(item.start)&&Number.isInteger(item.end)&&Number.isInteger(item.r)&&Number.isInteger(item.w)&&Number.isInteger(item.runs)&&Number.isInteger(item.wickets)&&(item.score===undefined||Number.isInteger(item.score)));
 }
 
-export default function FanExperience({match,mode,advance}:{match:Match;mode:string;advance:()=>void}){
+export default function FanExperience({match,mode,advance,follower=false}:{match:Match;mode:string;advance:()=>void;follower?:boolean}){
  const [language,setLanguage]=useState('English');
  const [level,setLevel]=useState('Beginner');
  const [answer,setAnswer]=useState('');
@@ -33,6 +33,7 @@ export default function FanExperience({match,mode,advance}:{match:Match;mode:str
  const [ready,setReady]=useState(false);
  const [room,setRoom]=useState('');
  const [name,setName]=useState('');
+ const [joined,setJoined]=useState(false);
  const [members,setMembers]=useState<Member[]>([]);
  const [notice,setNotice]=useState('');
  const aiInFlight=useRef(false);
@@ -44,7 +45,11 @@ export default function FanExperience({match,mode,advance}:{match:Match;mode:str
   void Promise.resolve().then(()=>{
    if(!active)return;
    try{
-    setPicks(restorePicks(JSON.parse(localStorage.getItem('mm-picks')||'[]')));
+    setPicks(restorePicks(JSON.parse(sessionStorage.getItem('mm-picks')||'[]')));
+    const identity=JSON.parse(sessionStorage.getItem('mm-room-identity')||'null');
+    if(identity?.room&&identity?.name){setRoom(identity.room);setName(identity.name);setJoined(true);}
+    const invited=new URLSearchParams(location.search).get('room');
+    if(invited&&!identity?.room)setRoom(invited);
     const storedLanguage=localStorage.getItem('mm-lang');
     if(storedLanguage&&languages.includes(storedLanguage))setLanguage(storedLanguage);
    }catch{}
@@ -66,7 +71,7 @@ export default function FanExperience({match,mode,advance}:{match:Match;mode:str
  useEffect(()=>{
   if(!ready)return;
   try{
-   localStorage.setItem('mm-picks',JSON.stringify(resolvedPicks));
+   sessionStorage.setItem('mm-picks',JSON.stringify(resolvedPicks));
    localStorage.setItem('mm-lang',language);
   }catch{}
  },[language,match.balls,match.events,match.id,ready,resolvedPicks]);
@@ -134,21 +139,32 @@ export default function FanExperience({match,mode,advance}:{match:Match;mode:str
   });
  }
 
- async function syncRoom(){
+ async function syncRoom(quiet=false){
   if(roomInFlight.current)return;
   roomInFlight.current=true;
-  setRoomBusy(true);
-  setNotice('');
+  if(!quiet){setRoomBusy(true);setNotice('');}
   try{
    const response=await fetch('/api/fan-room',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({room,name,score})});
    const data=await response.json() as {members?:Member[];error?:string};
    if(!response.ok)throw Error(data.error||`Room service unavailable (${response.status}).`);
    setMembers(data.members||[]);
+   sessionStorage.setItem('mm-room-identity',JSON.stringify({room:room.trim(),name:name.trim()}));
+   setJoined(true);
    setNotice('Room synced. Scores are self-reported demo points.');
   }catch(error){setNotice(error instanceof Error?error.message:'Room service unavailable.');}
   finally{roomInFlight.current=false;setRoomBusy(false);}
  }
 
+ useEffect(()=>{
+  if(!ready||!joined||!room||!name||!['Group Watch','Predict Next Over'].includes(mode))return;
+  void syncRoom(true);
+  const timer=window.setInterval(()=>void syncRoom(true),4000);
+  return()=>window.clearInterval(timer);
+  // Sync only when room identity or calculated score changes.
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+ },[ready,joined,room,name,score,mode]);
+ function leaveRoom(){sessionStorage.removeItem('mm-room-identity');setJoined(false);setRoom('');setName('');setMembers([]);setNotice('');}
+ const leaderboard=<div style={{border:'1px solid #28554c',borderRadius:16,padding:20,display:'grid',gap:10,background:'#101f29'}}><h3>Prediction leaderboard</h3><small>Room {room} · Refreshes every 4 seconds · Demo scores</small>{members.map((member,index)=><div key={member.name} style={{display:'flex',alignItems:'center',gap:14,padding:14,borderRadius:10,background:member.name===name?'#173c35':'#182936'}}><strong style={{color:'#7ceac2'}}>{index+1}</strong><span style={{flex:1}}>{member.name}{member.name===name?' (You)':''}</span><strong>{member.score} pts</strong></div>)}<small role="status">{notice}</small></div>;
  function readAloud(){
   if(!('speechSynthesis'in window)||typeof SpeechSynthesisUtterance==='undefined'){
    setNotice('Voice commentary is not supported in this browser.');
@@ -179,33 +195,35 @@ export default function FanExperience({match,mode,advance}:{match:Match;mode:str
    {notice&&<p role="alert">{notice}</p>}
    <p aria-live="polite">{answer}</p>
   </>:mode==='Predict Next Over'?<>
+   {joined?leaderboard:<p>Join a room in Group Watch to compete with friends.</p>}
    <p>Points: {score} · Perfect streak: {streakLength}</p>
    <p>Predict at the start of an over. Statistical baseline: {Math.round(match.balls?match.runs/match.balls*6:8)} runs.</p>
    <label>Runs <input type="number" min={0} max={36} value={predictedRuns} onChange={event=>setPredictedRuns(Number(event.target.value))}/></label>
    <label>Wickets <input type="number" min={0} max={6} value={predictedWickets} onChange={event=>setPredictedWickets(Number(event.target.value))}/></label>
+   {match.balls%6!==0&&<p>Predictions unlock after {6-match.balls%6} legal deliveries.</p>}
    <button className="primary" disabled={!canLock} onClick={()=>setPicks(current=>[...current,{id:match.id,start:match.balls,end:match.balls+6,r:predictedRuns+match.runs,w:predictedWickets,runs:predictedRuns,wickets:match.wickets}])}>Lock prediction</button>
-   <button onClick={advance}>Next ball</button>
+   <button disabled={follower} onClick={advance}>{follower?'Following host':'Next ball'}</button>
    {matchPicks.map(pick=><p key={pick.start}>Over {pick.end/6}: {pick.score===undefined?'Pending':`${pick.score}/10 points`}</p>)}
   </>:mode==='Moment of the Match'?<>
    <p>{moment?.text||'Advance the match to discover a moment.'}</p>
    <button className="primary" disabled={busy||!moment} onClick={generateAi}>Generate AI caption</button>
    {notice&&<p role="alert">{notice}</p>}
    <p aria-live="polite">{answer}</p>
-   <div className="fan-actions"><button onClick={()=>void createMomentCard()}>Download PNG</button><button onClick={()=>void createMomentCard(true)}>Share image</button><button onClick={advance}>Next ball</button></div>
+   <div className="fan-actions"><button onClick={()=>void createMomentCard()}>Download PNG</button><button onClick={()=>void createMomentCard(true)}>Share image</button><button disabled={follower} onClick={advance}>{follower?'Following host':'Next ball'}</button></div>
   </>:mode==='Group Watch'?<>
-   <p>Shared room leaderboard · casual demo, self-reported points. Nicknames and scores are unverified.</p>
-   <label>Room code <input placeholder="Room code" value={room} maxLength={32} disabled={roomBusy} onChange={event=>setRoom(event.target.value)}/></label>
-   <button disabled={roomBusy} onClick={roomCode}>Create room code</button>
-   <label>Nickname <input placeholder="Nickname" value={name} maxLength={32} disabled={roomBusy} onChange={event=>setName(event.target.value)}/></label>
-   <button className="primary" disabled={roomBusy||!room||!name.trim()} onClick={syncRoom}>{roomBusy?'Syncing…':'Join / refresh leaderboard'}</button>
+   <h3>Fan Lounge</h3><p>Invite friends, then open Predict Next Over to compete. Match playback follows the room host; scores are self-reported demo points.</p>
+   <label>Room code <input placeholder="Room code" value={room} maxLength={32} disabled={roomBusy||joined} onChange={event=>setRoom(event.target.value)}/></label>
+   <button disabled={roomBusy||joined} onClick={roomCode}>Create room code</button>
+   <label>Nickname <input placeholder="Nickname" value={name} maxLength={32} disabled={roomBusy||joined} onChange={event=>setName(event.target.value)}/></label>
+   <button className="primary" disabled={roomBusy||!room||!name.trim()} onClick={()=>void syncRoom()}>{roomBusy?'Syncing…':joined?'Refresh room':'Join room'}</button>
    <p role="status">{notice||'Leaderboard data is user-entered and may be inaccurate.'}</p>
-   {members.map((member,index)=><p key={member.name}>{index+1}. {member.name} — {member.score}</p>)}
+   {joined&&<><button onClick={async()=>{try{const url=new URL(location.href);url.searchParams.set('room',room);await navigator.clipboard.writeText(url.toString());setNotice('Invitation copied. Open Group Watch after following the link.');}catch{setNotice('Copy the room code manually.');}}}>Copy invitation link</button><button disabled={roomBusy} onClick={leaveRoom}>Leave room on this device</button><h3>Room participants</h3>{members.map(member=><p key={member.name}>{member.name}{member.name===name?' (You)':''}</p>)}</>}
   </>:<>
    <h1>{match.runs}/{match.wickets}</h1>
    <p>Required rate: {match.cap>match.balls?(Math.max(0,match.target-match.runs)*6/(match.cap-match.balls)).toFixed(2):'—'}</p>
    <p>Last six deliveries: {match.events.slice(-6).map(event=>event.outcome).join(' · ')}</p>
    <p>{moment?.text}</p>
-   <button onClick={advance}>Next ball</button>
+   <button disabled={follower} onClick={advance}>{follower?'Following host':'Next ball'}</button>
   </>}
  </section>;
 }

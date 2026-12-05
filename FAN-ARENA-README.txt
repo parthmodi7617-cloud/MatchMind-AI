@@ -1,0 +1,1 @@
+Extract into frontend-premium. Restart npm run dev. Join room separately in normal and incognito windows. Prediction scores sync every four seconds while Group Watch or Predict Next Over is open. Existing database unchanged. Demo scores remain client-reported; playback is not synchronized. Use separate browser profiles for independent local prediction histories.

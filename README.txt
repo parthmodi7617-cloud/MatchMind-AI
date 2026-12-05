@@ -1,0 +1,1 @@
+Extract into frontend-premium and replace src/app/universe.css. Restart dev server if needed. This patch only changes typography and contrast; no animation or application logic changes. Browser verification pending.

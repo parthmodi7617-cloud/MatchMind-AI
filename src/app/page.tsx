@@ -1,8 +1,10 @@
 'use client';
 
 import dynamic from 'next/dynamic';
+import {useRoomPlayback} from '../components/useRoomPlayback';
+import MatchMindTour from '../components/MatchMindTour';
 import {useEffect,useState} from 'react';
-import {Activity,ArrowRight,BarChart3,BrainCircuit,ChartNoAxesCombined,ChevronRight,GraduationCap,GitBranch,LayoutDashboard,Menu,ScanEye,Sparkles,X} from 'lucide-react';
+import {Activity,ArrowRight,BarChart3,BrainCircuit,ChartNoAxesCombined,ChevronRight,GraduationCap,GitBranch,LayoutDashboard,Menu,MessageCircle,ScanEye,Search,Sparkles,X} from 'lucide-react';
 import {analyseMatch} from '../lib/match-intelligence';
 import {demos,type Demo} from '../lib/formats';
 import {createMatch,nextBall,type Match} from '../lib/cricket-engine';
@@ -10,6 +12,7 @@ import {createMatch,nextBall,type Match} from '../lib/cricket-engine';
 const loadingFeature=()=><div className="panel feature-loading" role="status">Loading cricket intelligence…</div>;
 const FanExperience=dynamic(()=>import('../components/FanExperience'),{loading:loadingFeature});
 const PlayerIntelligence=dynamic(()=>import('../components/PlayerIntelligence'),{loading:loadingFeature});
+const AskMatchMind=dynamic(()=>import('../components/AskMatchMind'),{loading:loadingFeature});
 const CricketTutor=dynamic(()=>import('../components/CricketTutor'),{loading:loadingFeature});
 const WhatIfSimulator=dynamic(()=>import('../components/WhatIfSimulator'),{loading:loadingFeature});
 const TacticalVision=dynamic(()=>import('../components/TacticalVision'),{loading:loadingFeature});
@@ -25,7 +28,8 @@ const nav=[
  {name:'Cricket Tutor',icon:GraduationCap},
  {name:'What-If Simulator',icon:GitBranch},
  {name:'Player Intelligence',icon:ChartNoAxesCombined},
- ...fanNames.map(name=>({name,icon:Sparkles}))
+ ...fanNames.map(name=>({name,icon:Sparkles})),
+ {name:"Ask MatchMind AI",icon:MessageCircle}
 ];
 
 function dashboardMetrics(match:Match){
@@ -52,7 +56,7 @@ function Overview({match,select}:{match:Match;select:(name:string)=>void}){
  return <div className="overview">
   <section className="dashboard-intro">
    <div><span className="eyebrow"><Sparkles size={15}/> MATCHMIND AI · BEYOND THE SCOREBOARD</span><h1>Read the match,<br/><em>not just the score.</em></h1><p>Cricket intelligence built around the state of this demonstration match.</p></div>
-   <div className="intro-status"><span className="demo-mark"><span/> DEMO SIMULATION</span><strong>{match.result?'Completed':match.events.length?'In progress':'Ready to play'}</strong><small>Fictional, deterministic match data</small><button className="primary" onClick={()=>select('Live Match Centre')}>Open live match centre <ArrowRight size={16}/></button></div>
+   <div className="universe-radar" aria-hidden="true"><i/><i/><i/><b/></div><div className="intro-status"><span className="demo-mark"><span/> DEMO SIMULATION</span><strong>{match.result?'Completed':match.events.length?'In progress':'Ready to play'}</strong><small>Fictional, deterministic match data</small><button className="primary" onClick={()=>select('Live Match Centre')}>Open live match centre <ArrowRight size={16}/></button></div>
   </section>
 
   <section className="dashboard-score panel" aria-label="Current match score">
@@ -84,16 +88,22 @@ function Overview({match,select}:{match:Match;select:(name:string)=>void}){
 export default function Home(){
  const [active,setActive]=useState('Overview');
  const [menu,setMenu]=useState(false);
+ const [commandOpen,setCommandOpen]=useState(false);
+ const [commandQuery,setCommandQuery]=useState('');
  const [match,setMatch]=useState(()=>createMatch());
  const [demo,setDemo]=useState<Demo>(demos[0]);
  const [playing,setPlaying]=useState(false);
  const [speed,setSpeed]=useState(1);
+ const shared=useRoomPlayback(setMatch);
+ const advance=()=>{if(shared.room){if(shared.host)void shared.send('next');return;}setPlaying(false);setMatch(nextBall);};
+ const toggle=()=>{if(shared.room){if(shared.host)void shared.send(shared.playing?'pause':'play');return;}setPlaying(!playing);};
+ const reset=()=>{if(shared.room)return;setPlaying(false);setMatch(createMatch(demo));};
 
  useEffect(()=>{
-  if(!playing||match.result)return;
+  if(shared.room||!playing||match.result)return;
   const timer=setInterval(()=>setMatch(nextBall),1200/speed);
   return()=>clearInterval(timer);
- },[playing,speed,match.result]);
+ },[playing,speed,match.result,shared.room]);
 
  useEffect(()=>{
   if(!menu)return;
@@ -102,15 +112,36 @@ export default function Home(){
   return()=>window.removeEventListener('keydown',closeOnEscape);
  },[menu]);
 
+ useEffect(()=>{
+  const handleKeys=(event:KeyboardEvent)=>{
+   if((event.ctrlKey||event.metaKey)&&event.key.toLowerCase()==='k'){
+    event.preventDefault();
+    setCommandOpen(value=>!value);
+   }
+   if(event.key==='Escape')setCommandOpen(false);
+  };
+  window.addEventListener('keydown',handleKeys);
+  return()=>window.removeEventListener('keydown',handleKeys);
+ },[]);
+
  function choose(name:string){
   setActive(name);
+  setCommandQuery('');
   setMenu(false);
-    if(name==='Explore Matches'||name==='What-If Simulator'||name==='Cricket Tutor'||name==='Player Intelligence'||name==='Overview'||fanNames.includes(name))setPlaying(false);
+    if(name==='Explore Matches'||name==='What-If Simulator'||name==='Cricket Tutor'||name==='Ask MatchMind AI'||name==='Player Intelligence'||name==='Overview'||fanNames.includes(name))setPlaying(false);
  }
 
  const headerStatus=active==='Explore Matches'?'DEMO MATCH LIBRARY':`${match.battingTeam} · ${match.format} · DEMO`;
 
  return <div className="shell">
+  <MatchMindTour activeTab={active} />
+  {commandOpen&&<>
+   <button className="command-backdrop" aria-label="Close command palette" onClick={()=>setCommandOpen(false)}/>
+   <div className="command-palette" role="dialog" aria-label="Command palette">
+    <div className="command-search"><Search size={18}/><input autoFocus aria-label="Search workspace" placeholder="Jump to a feature..." value={commandQuery} onChange={e=>setCommandQuery(e.target.value)}/><kbd>ESC</kbd></div>
+    <div className="command-results">{nav.filter(item=>item.name.toLowerCase().includes(commandQuery.toLowerCase())).map(item=><button key={item.name} onClick={()=>{choose(item.name);setCommandOpen(false)}}><item.icon size={17}/><span>{item.name}</span><ChevronRight size={15}/></button>)}</div>
+   </div>
+  </>}
   {menu&&<button className="nav-backdrop" aria-label="Close navigation" onClick={()=>setMenu(false)}/>}
   <aside id="primary-navigation" className={`sidebar ${menu?'open':''}`} aria-label="Primary navigation">
    <button className="drawer-close" onClick={()=>setMenu(false)} aria-label="Close navigation"><X size={20}/></button>
@@ -122,18 +153,25 @@ export default function Home(){
   <main>
    <header className="app-header">
     <div className="headerleft"><button className="mobile" onClick={()=>setMenu(!menu)} aria-label="Open navigation" aria-expanded={menu} aria-controls="primary-navigation">{menu?<X/>:<Menu/>}</button><div><small>WORKSPACE / CRICKET</small><h2>{active}</h2></div></div>
-    <span className="status"><i/> {headerStatus}</span>
+    <div className="header-actions"><button className="command-trigger" onClick={()=>setCommandOpen(true)}><Search size={15}/><span>Quick switch</span><kbd>Ctrl K</kbd></button><span className="status"><i/> {headerStatus}</span></div>
    </header>
-   {active==='Explore Matches'?<MatchExplorer select={selected=>{setPlaying(false);setDemo(selected);setMatch(createMatch(selected));setActive('Live Match Centre')}}/>:
+   {shared.room&&<div className="panel" style={{padding:16,marginBottom:16}} role="status"><strong>Shared match · {shared.room}</strong><p>{shared.error||(!shared.connected?'Connecting…':shared.host?'You control playback':'Following host · playback controls are host-only')}</p><small>Shared IPL demo · leave room to change match or reset.</small></div>}
+   <div className="universe-stage" key={active}>
+   {active==='Explore Matches'?<MatchExplorer select={selected=>{if(shared.room)return;setPlaying(false);setDemo(selected);setMatch(createMatch(selected));setActive('Live Match Centre')}}/>:
     active==='Overview'?<Overview match={match} select={choose}/>:
-    active==='Live Match Centre'?<LiveMatchCentre key={match.id} match={match} playing={playing&&!match.result} speed={speed} toggle={()=>setPlaying(!playing)} advance={()=>{setPlaying(false);setMatch(nextBall)}} reset={()=>{setPlaying(false);setMatch(createMatch(demo))}} setSpeed={setSpeed}/>:
-    active==='AI Tactical Vision'?<TacticalVision key={match.id} match={match} playing={playing&&!match.result} toggle={()=>setPlaying(!playing)} advance={()=>{setPlaying(false);setMatch(nextBall)}} reset={()=>{setPlaying(false);setMatch(createMatch(demo))}}/>:
+    active==='Live Match Centre'?<LiveMatchCentre key={match.id} match={match} playing={(shared.room?shared.playing:playing)&&!match.result} speed={speed} toggle={toggle} advance={advance} reset={reset} setSpeed={setSpeed}/>:
+    active==='AI Tactical Vision'?<TacticalVision key={match.id} match={match} playing={(shared.room?shared.playing:playing)&&!match.result} toggle={toggle} advance={advance} reset={reset}/>:
+    active==='Ask MatchMind AI'?<AskMatchMind key={match.id} match={match}/>: 
     active==='Cricket Tutor'?<CricketTutor key={match.id} match={match}/>:
-    active==='What-If Simulator'?<WhatIfSimulator key={match.events.length} match={match} advance={()=>{setPlaying(false);setMatch(nextBall)}}/>:
+    active==='What-If Simulator'?<WhatIfSimulator key={match.events.length} match={match} advance={advance}/>:
     active==='Player Intelligence'?<PlayerIntelligence key={match.id} match={match}/>:
-    fanNames.includes(active)?<FanExperience key={`${match.id}-${active}`} match={match} mode={active} advance={()=>{setPlaying(false);setMatch(nextBall)}}/>:
+    fanNames.includes(active)?<FanExperience key={`${match.id}-${active}`} match={match} mode={active} advance={advance} follower={!!shared.room&&!shared.host}/>:
     <Overview match={match} select={choose}/>}
+   </div>
    <footer>MatchMind AI · Fictional match replay · No live sports feed</footer>
   </main>
+  <nav className="mobile-bottom-nav" aria-label="Mobile navigation">
+   {[nav[0],nav[1],nav[2],nav[4],nav[7]].map(item=><button key={item.name} className={active===item.name?'active':''} onClick={()=>choose(item.name)}><item.icon size={18}/><span>{item.name==='Live Match Centre'?'Live':item.name==='Cricket Tutor'?'Tutor':item.name==='Explore Matches'?'Explore':item.name==='Overview'?'Home':item.name.replace(/ &.*/, '')}</span></button>)}
+  </nav>
  </div>;
 }
