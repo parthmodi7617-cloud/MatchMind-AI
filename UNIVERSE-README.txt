@@ -1,0 +1,1 @@
+Extract into frontend-premium. Back up current source first. Restart npm run dev. Includes prior chatbot and match visualizer, new visual theme, working command search, tab entrance motion. Removes automatic CricketMicro decoration. Existing startup controller retained. No browser or API integration test performed. Requires existing project dependencies and source.
