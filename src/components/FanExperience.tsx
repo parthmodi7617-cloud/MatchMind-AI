@@ -5,7 +5,7 @@ import {type Match,overs} from '../lib/cricket-engine';
 
 type Pick={id:string;end:number;start:number;r:number;w:number;runs:number;wickets:number;score?:number};
 type Member={name:string;score:number};
-const languages=['English','Hindi','Hinglish','Marathi','Gujarati'];
+const languages=['English','Hindi','Hinglish'];
 
 function resolvePicks(picks:Pick[],match:Match):Pick[]{
  return picks.map(pick=>{
@@ -65,7 +65,9 @@ export default function FanExperience({match,mode,advance,follower=false}:{match
  const streak=completedPicks.slice().reverse().findIndex(pick=>pick.score!==10);
  const recent=match.events.filter(event=>event.balls>Math.max(0,match.balls-18));
  const baseline=match.events.filter(event=>event.balls<=Math.max(0,match.balls-18)).at(-1);
- const summary=`${match.battingTeam} ${match.runs}/${match.wickets} (${overs(match.balls)} overs). Recent runs: ${match.runs-(baseline?.runs||0)}, wickets: ${match.wickets-(baseline?.wickets||0)}. Need ${Math.max(0,match.target-match.runs)} from ${Math.max(0,match.cap-match.balls)} balls.`;
+ const englishSummary=`${match.battingTeam} ${match.runs}/${match.wickets} (${overs(match.balls)} overs). Recent runs: ${match.runs-(baseline?.runs||0)}, wickets: ${match.wickets-(baseline?.wickets||0)}. Need ${Math.max(0,match.target-match.runs)} from ${Math.max(0,match.cap-match.balls)} balls.`;
+ const need=Math.max(0,match.target-match.runs), left=Math.max(0,match.cap-match.balls);
+ const summary=language==='Hindi'?`${match.battingTeam}: ${match.runs}/${match.wickets} (${overs(match.balls)} ओवर)। जीत के लिए ${left} गेंदों में ${need} रन चाहिए।`:language==='Hinglish'?`${match.battingTeam}: ${match.runs}/${match.wickets} (${overs(match.balls)} overs). Jeet ke liye ${left} balls mein ${need} runs chahiye.`:englishSummary;
  const moment=[...match.events].reverse().find(event=>event.outcome==='W'||event.outcome===6)||match.events.at(-1);
 
  useEffect(()=>{
@@ -85,58 +87,17 @@ export default function FanExperience({match,mode,advance,follower=false}:{match
   setAnswer('');
   setNotice('');
   try{
-   const response=await fetch('/api/fan',{method:'POST',headers:{'Content-Type':'application/json'},signal:controller.signal,body:JSON.stringify({language,level,mode,summary,events:recent.slice(-24).map(event=>event.text),moment:moment?.text})});
+   const response=await fetch('/api/fan',{method:'POST',headers:{'Content-Type':'application/json'},signal:controller.signal,body:JSON.stringify({language,level,mode,summary:englishSummary,events:recent.slice(-24).map(event=>event.text),moment:moment?.text})});
    const data=await response.json() as {answer?:string;error?:string};
    if(!response.ok)throw Error(data.error||`Fan assistant unavailable (${response.status}).`);
    setAnswer(data.answer||'No response was returned.');
   }catch(error){
-   if(!controller.signal.aborted)setNotice(error instanceof Error?error.message:'Fan assistant unavailable.');
+   if(!controller.signal.aborted){setNotice(error instanceof Error?error.message:'Fan assistant unavailable.');setAnswer(summary);}
   }finally{
    if(aiController.current===controller)aiController.current=null;
    aiInFlight.current=false;
    setBusy(false);
   }
- }
-
- async function createMomentCard(share=false){
-  const canvas=document.createElement('canvas');
-  canvas.width=1080;
-  canvas.height=1080;
-  const context=canvas.getContext('2d');
-  if(!context)return;
-  context.fillStyle='#101b29';
-  context.fillRect(0,0,1080,1080);
-  context.fillStyle='#52e5b1';
-  context.font='bold 60px sans-serif';
-  context.fillText('MatchMind AI',70,120);
-  context.font='bold 84px sans-serif';
-  context.fillText(`${match.battingTeam} ${match.runs}/${match.wickets}`,70,310);
-  context.font='36px sans-serif';
-  context.fillStyle='white';
-  let y=420;
-  let line='';
-  for(const word of (answer||moment?.text||summary).split(' ')){
-   if(context.measureText(`${line}${word}`).width>930){context.fillText(line,70,y);y+=52;line='';}
-   line+=`${word} `;
-   if(y>900)break;
-  }
-  context.fillText(line,70,y);
-  context.fillStyle='#52e5b1';
-  context.font='bold 24px sans-serif';
-  context.fillText('SIMULATED MATCH · BEYOND THE SCOREBOARD',70,1000);
-  canvas.toBlob(async blob=>{
-   if(!blob)return;
-   const image=new File([blob],'matchmind-moment.png',{type:'image/png'});
-   if(share&&navigator.canShare?.({files:[image]})){
-    try{await navigator.share({files:[image]});return;}catch{return;}
-   }
-   const url=URL.createObjectURL(blob);
-   const link=document.createElement('a');
-   link.href=url;
-   link.download=image.name;
-   link.click();
-   setTimeout(()=>URL.revokeObjectURL(url),1000);
-  });
  }
 
  async function syncRoom(quiet=false){
@@ -171,7 +132,9 @@ export default function FanExperience({match,mode,advance,follower=false}:{match
    return;
   }
   const utterance=new SpeechSynthesisUtterance(answer||summary);
-  utterance.lang=({Hindi:'hi-IN',Hinglish:'hi-IN',Marathi:'mr-IN',Gujarati:'gu-IN'} as Record<string,string>)[language]||'en-IN';
+  utterance.lang=({Hindi:'hi-IN',Hinglish:'hi-IN'} as Record<string,string>)[language]||'en-IN';
+  const voice=window.speechSynthesis.getVoices().find(v=>v.lang.toLowerCase().split('-')[0]===utterance.lang.split('-')[0]);
+  if(voice)utterance.voice=voice;else if(language==='Hindi'||language==='Hinglish'){setNotice('No matching speech voice installed. Text recap is available; install the language voice on your device.');return;}
   window.speechSynthesis.cancel();
   window.speechSynthesis.speak(utterance);
  }
@@ -187,7 +150,7 @@ export default function FanExperience({match,mode,advance,follower=false}:{match
   <h2>{mode}</h2>
   <small>Simulated match · Fan experience</small>
   <div>{summary}</div>
-  <label>Language <select value={language} onChange={event=>setLanguage(event.target.value)}>{languages.map(option=><option key={option}>{option}</option>)}</select></label>
+  <label>Language <select value={language} onChange={event=>{setLanguage(event.target.value);setAnswer('');setNotice('');window.speechSynthesis?.cancel();}}>{languages.map(option=><option key={option}>{option}</option>)}</select></label>
   {mode==='Catch Me Up'||mode==='Language & Accessibility'?<>
    <label>Explanation <select value={level} onChange={event=>setLevel(event.target.value)}><option>Beginner</option><option>Expert</option></select></label>
    <div className="fan-actions"><button className="primary" disabled={busy} onClick={generateAi}>{busy?'Generating…':'Generate 15-second recap'}</button><button disabled={busy||!answer&&!summary} onClick={readAloud}>Read aloud</button></div>
@@ -204,12 +167,6 @@ export default function FanExperience({match,mode,advance,follower=false}:{match
    <button className="primary" disabled={!canLock} onClick={()=>setPicks(current=>[...current,{id:match.id,start:match.balls,end:match.balls+6,r:predictedRuns+match.runs,w:predictedWickets,runs:predictedRuns,wickets:match.wickets}])}>Lock prediction</button>
    <button disabled={follower} onClick={advance}>{follower?'Following host':'Next ball'}</button>
    {matchPicks.map(pick=><p key={pick.start}>Over {pick.end/6}: {pick.score===undefined?'Pending':`${pick.score}/10 points`}</p>)}
-  </>:mode==='Moment of the Match'?<>
-   <p>{moment?.text||'Advance the match to discover a moment.'}</p>
-   <button className="primary" disabled={busy||!moment} onClick={generateAi}>Generate AI caption</button>
-   {notice&&<p role="alert">{notice}</p>}
-   <p aria-live="polite">{answer}</p>
-   <div className="fan-actions"><button onClick={()=>void createMomentCard()}>Download PNG</button><button onClick={()=>void createMomentCard(true)}>Share image</button><button disabled={follower} onClick={advance}>{follower?'Following host':'Next ball'}</button></div>
   </>:mode==='Group Watch'?<>
    <h3>Fan Lounge</h3><p>Invite friends, then open Predict Next Over to compete. Match playback follows the room host; scores are self-reported demo points.</p>
    <label>Room code <input placeholder="Room code" value={room} maxLength={32} disabled={roomBusy||joined} onChange={event=>setRoom(event.target.value)}/></label>

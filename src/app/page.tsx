@@ -19,7 +19,7 @@ const TacticalVision=dynamic(()=>import('../components/TacticalVision'),{loading
 const LiveMatchCentre=dynamic(()=>import('../components/LiveMatchCentre'),{loading:loadingFeature});
 const MatchExplorer=dynamic(()=>import('../components/MatchExplorer'),{loading:loadingFeature});
 
-const fanNames=['Catch Me Up','Predict Next Over','Moment of the Match','Group Watch','Glance Mode','Language & Accessibility'];
+const fanNames=['Catch Me Up','Predict Next Over','Group Watch','Glance Mode','Language & Accessibility'];
 const nav=[
  {name:'Explore Matches',icon:LayoutDashboard},
  {name:'Overview',icon:BarChart3},
@@ -65,6 +65,7 @@ function Overview({match,select}:{match:Match;select:(name:string)=>void}){
    <div className="dashboard-progress"><span style={{width:`${Math.min(100,match.runs/Math.max(match.target,1)*100)}%`}}/></div>
   </section>
 
+  <section className="mobile-shortcuts" aria-label="Popular features"><button onClick={()=>select('Explore Matches')}><LayoutDashboard size={22}/><span>Choose match</span></button><button onClick={()=>select('AI Tactical Vision')}><ScanEye size={22}/><span>AI tactics</span></button><button onClick={()=>select('Catch Me Up')}><Activity size={22}/><span>Catch me up</span></button><button onClick={()=>select('Predict Next Over')}><Sparkles size={22}/><span>Predict over</span></button></section>
   <section className="overview-metrics" aria-label="Match metrics">
    <article className="metric-tile"><small>Current run rate</small><strong>{metrics.intelligence.current?.toFixed(2)||'—'}</strong><span>Runs per over</span></article>
    <article className="metric-tile"><small>Required run rate</small><strong>{metrics.intelligence.required?.toFixed(2)||'—'}</strong><span>{match.format==='Test'?'Test-session demo':'To reach the target'}</span></article>
@@ -94,10 +95,10 @@ export default function Home(){
  const [demo,setDemo]=useState<Demo>(demos[0]);
  const [playing,setPlaying]=useState(false);
  const [speed,setSpeed]=useState(1);
- const shared=useRoomPlayback(setMatch);
+ const shared=useRoomPlayback(setMatch,match.id);
  const advance=()=>{if(shared.room){if(shared.host)void shared.send('next');return;}setPlaying(false);setMatch(nextBall);};
  const toggle=()=>{if(shared.room){if(shared.host)void shared.send(shared.playing?'pause':'play');return;}setPlaying(!playing);};
- const reset=()=>{if(shared.room)return;setPlaying(false);setMatch(createMatch(demo));};
+ const reset=()=>{if(shared.room){if(shared.host)void shared.send('reset');return;}setPlaying(false);setMatch(createMatch(demos.find(d=>d.id===match.id)||demo));};
 
  useEffect(()=>{
   if(shared.room||!playing||match.result)return;
@@ -128,6 +129,7 @@ export default function Home(){
   setActive(name);
   setCommandQuery('');
   setMenu(false);
+  if(window.matchMedia('(max-width: 820px)').matches)window.scrollTo({top:0,behavior:'auto'});
     if(name==='Explore Matches'||name==='What-If Simulator'||name==='Cricket Tutor'||name==='Ask MatchMind AI'||name==='Player Intelligence'||name==='Overview'||fanNames.includes(name))setPlaying(false);
  }
 
@@ -155,15 +157,15 @@ export default function Home(){
     <div className="headerleft"><button className="mobile" onClick={()=>setMenu(!menu)} aria-label="Open navigation" aria-expanded={menu} aria-controls="primary-navigation">{menu?<X/>:<Menu/>}</button><div><small>WORKSPACE / CRICKET</small><h2>{active}</h2></div></div>
     <div className="header-actions"><button className="command-trigger" onClick={()=>setCommandOpen(true)}><Search size={15}/><span>Quick switch</span><kbd>Ctrl K</kbd></button><span className="status"><i/> {headerStatus}</span></div>
    </header>
-   {shared.room&&<div className="panel" style={{padding:16,marginBottom:16}} role="status"><strong>Shared match · {shared.room}</strong><p>{shared.error||(!shared.connected?'Connecting…':shared.host?'You control playback':'Following host · playback controls are host-only')}</p><small>Shared IPL demo · leave room to change match or reset.</small></div>}
+   {shared.room&&<div className="panel" style={{padding:16,marginBottom:16}} role="status"><strong>Shared match · {shared.room}</strong><p>{shared.error||(!shared.connected?'Connecting…':shared.host?'You control playback':'Following host · playback controls are host-only')}</p><small>{match.battingTeam} vs {match.bowlingTeam} · Host can switch matches in Explore Matches.</small></div>}
    <div className="universe-stage" key={active}>
-   {active==='Explore Matches'?<MatchExplorer select={selected=>{if(shared.room)return;setPlaying(false);setDemo(selected);setMatch(createMatch(selected));setActive('Live Match Centre')}}/>:
+   {active==='Explore Matches'?<MatchExplorer select={selected=>{if(shared.room){if(shared.host){setPlaying(false);void shared.send('select',selected.id).then(ok=>{if(ok)setActive('Live Match Centre');});}else{window.alert('Only the room host can change the shared match. Leave the room to select your own match.');}return;}setPlaying(false);setDemo(selected);setMatch(createMatch(selected));setActive('Live Match Centre')}}/>:
     active==='Overview'?<Overview match={match} select={choose}/>:
     active==='Live Match Centre'?<LiveMatchCentre key={match.id} match={match} playing={(shared.room?shared.playing:playing)&&!match.result} speed={speed} toggle={toggle} advance={advance} reset={reset} setSpeed={setSpeed}/>:
     active==='AI Tactical Vision'?<TacticalVision key={match.id} match={match} playing={(shared.room?shared.playing:playing)&&!match.result} toggle={toggle} advance={advance} reset={reset}/>:
     active==='Ask MatchMind AI'?<AskMatchMind key={match.id} match={match}/>: 
     active==='Cricket Tutor'?<CricketTutor key={match.id} match={match}/>:
-    active==='What-If Simulator'?<WhatIfSimulator key={match.events.length} match={match} advance={advance}/>:
+    active==='What-If Simulator'?<WhatIfSimulator key={`${match.id}-${match.events.length}`} match={match} advance={advance}/>:
     active==='Player Intelligence'?<PlayerIntelligence key={match.id} match={match}/>:
     fanNames.includes(active)?<FanExperience key={`${match.id}-${active}`} match={match} mode={active} advance={advance} follower={!!shared.room&&!shared.host}/>:
     <Overview match={match} select={choose}/>}
@@ -171,7 +173,8 @@ export default function Home(){
    <footer>MatchMind AI · Fictional match replay · No live sports feed</footer>
   </main>
   <nav className="mobile-bottom-nav" aria-label="Mobile navigation">
-   {[nav[0],nav[1],nav[2],nav[4],nav[7]].map(item=><button key={item.name} className={active===item.name?'active':''} onClick={()=>choose(item.name)}><item.icon size={18}/><span>{item.name==='Live Match Centre'?'Live':item.name==='Cricket Tutor'?'Tutor':item.name==='Explore Matches'?'Explore':item.name==='Overview'?'Home':item.name.replace(/ &.*/, '')}</span></button>)}
+   {[{name:'Overview',label:'Home',icon:BarChart3},{name:'Live Match Centre',label:'Match',icon:Activity},{name:'Ask MatchMind AI',label:'Ask AI',icon:MessageCircle},{name:'Group Watch',label:'Fans',icon:Sparkles}].map(item=><button key={item.name} aria-current={active===item.name?'page':undefined} className={active===item.name?'active':''} onClick={()=>{choose(item.name);window.scrollTo({top:0,behavior:'instant'});}}><item.icon size={22}/><span>{item.label}</span></button>)}
+   <button aria-label="All features" aria-expanded={menu} aria-controls="primary-navigation" onClick={()=>setMenu(!menu)}><Menu size={22}/><span>More</span></button>
   </nav>
  </div>;
 }

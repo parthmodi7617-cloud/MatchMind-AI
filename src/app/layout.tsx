@@ -2,6 +2,7 @@ import type { Metadata } from 'next';
 import './globals.css';
 import './polish.css';
 import './universe.css';
+import './mobile.css';
 
 export const metadata: Metadata = {
   title: 'MatchMind AI | Beyond the Scoreboard',
