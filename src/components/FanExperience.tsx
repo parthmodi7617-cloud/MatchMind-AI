@@ -126,17 +126,31 @@ export default function FanExperience({match,mode,advance,follower=false}:{match
  },[ready,joined,room,name,score,mode]);
  function leaveRoom(){sessionStorage.removeItem('mm-room-identity');setJoined(false);setRoom('');setName('');setMembers([]);setNotice('');}
  const leaderboard=<div style={{border:'1px solid #28554c',borderRadius:16,padding:20,display:'grid',gap:10,background:'#101f29'}}><h3>Prediction leaderboard</h3><small>Room {room} · Refreshes every 4 seconds · Demo scores</small>{members.map((member,index)=><div key={member.name} style={{display:'flex',alignItems:'center',gap:14,padding:14,borderRadius:10,background:member.name===name?'#173c35':'#182936'}}><strong style={{color:'#7ceac2'}}>{index+1}</strong><span style={{flex:1}}>{member.name}{member.name===name?' (You)':''}</span><strong>{member.score} pts</strong></div>)}<small role="status">{notice}</small></div>;
- function readAloud(){
-  if(!('speechSynthesis'in window)||typeof SpeechSynthesisUtterance==='undefined'){
-   setNotice('Voice commentary is not supported in this browser.');
-   return;
-  }
-  const utterance=new SpeechSynthesisUtterance(answer||summary);
-  utterance.lang=({Hindi:'hi-IN',Hinglish:'hi-IN'} as Record<string,string>)[language]||'en-IN';
-  const voice=window.speechSynthesis.getVoices().find(v=>v.lang.toLowerCase().split('-')[0]===utterance.lang.split('-')[0]);
-  if(voice)utterance.voice=voice;else if(language==='Hindi'||language==='Hinglish'){setNotice('No matching speech voice installed. Text recap is available; install the language voice on your device.');return;}
-  window.speechSynthesis.cancel();
-  window.speechSynthesis.speak(utterance);
+ const [audioUrl,setAudioUrl]=useState('');
+ const [audioBusy,setAudioBusy]=useState(false);
+ const [audioNotice,setAudioNotice]=useState('');
+ const audioRequest=useRef<AbortController|null>(null);
+ const speech=useRef<SpeechSynthesisUtterance|null>(null);
+ useEffect(()=>()=>{if(audioUrl)URL.revokeObjectURL(audioUrl);},[audioUrl]);
+ useEffect(()=>{setAudioUrl('');setAudioNotice('');setAudioBusy(false);return()=>{audioRequest.current?.abort();window.speechSynthesis?.cancel();};},[language,answer,summary,mode]);
+ async function readAloud(){
+  audioRequest.current?.abort();
+  const controller=new AbortController();audioRequest.current=controller;
+  setAudioBusy(true);setAudioNotice('Preparing audio…');setAudioUrl('');window.speechSynthesis?.cancel();
+  try{
+   const response=await fetch('/api/recap-audio',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({text:(answer||summary).slice(0,1800),language}),signal:controller.signal});
+   if(!response.ok)throw Error('Audio unavailable');
+   const blob=await response.blob();if(controller.signal.aborted)return;
+   setAudioUrl(URL.createObjectURL(blob));setAudioNotice('Audio ready. Tap Play below.');
+  }catch{if(!controller.signal.aborted)setAudioNotice('Online audio unavailable. Try device voice below.');}
+  finally{if(!controller.signal.aborted)setAudioBusy(false);}
+ }
+ function deviceVoice(){
+  if(!window.speechSynthesis||typeof SpeechSynthesisUtterance==='undefined'){setAudioNotice('Device speech is unavailable.');return;}
+  const u=new SpeechSynthesisUtterance(answer||summary);u.lang=language==='Hindi'?'hi-IN':'en-IN';
+  const voices=window.speechSynthesis.getVoices();const voice=voices.find(v=>v.lang.toLowerCase()===u.lang.toLowerCase())||voices.find(v=>v.lang.split('-')[0]===u.lang.split('-')[0]);if(voice)u.voice=voice;
+  u.onerror=()=>setAudioNotice('Device voice failed. Please retry online audio.');u.onend=()=>setAudioNotice('Playback finished.');
+  window.speechSynthesis.cancel();speech.current=u;window.speechSynthesis.speak(u);setAudioNotice('Playing device voice…');
  }
 
  const streakLength=streak<0?completedPicks.length:streak;
@@ -153,7 +167,10 @@ export default function FanExperience({match,mode,advance,follower=false}:{match
   <label>Language <select value={language} onChange={event=>{setLanguage(event.target.value);setAnswer('');setNotice('');window.speechSynthesis?.cancel();}}>{languages.map(option=><option key={option}>{option}</option>)}</select></label>
   {mode==='Catch Me Up'||mode==='Language & Accessibility'?<>
    <label>Explanation <select value={level} onChange={event=>setLevel(event.target.value)}><option>Beginner</option><option>Expert</option></select></label>
-   <div className="fan-actions"><button className="primary" disabled={busy} onClick={generateAi}>{busy?'Generating…':'Generate 15-second recap'}</button><button disabled={busy||!answer&&!summary} onClick={readAloud}>Read aloud</button></div>
+   <div className="fan-actions"><button className="primary" disabled={busy} onClick={generateAi}>{busy?'Generating…':'Generate 15-second recap'}</button><button disabled={busy||audioBusy||!answer&&!summary} onClick={readAloud}>{audioBusy?'Preparing audio…':'Read aloud'}</button></div>
+   {audioUrl&&<audio key={audioUrl} controls preload="auto" src={audioUrl} style={{width:'100%'}} onError={()=>setAudioNotice('Audio playback failed. Try device voice.')}/> }
+   <div className="fan-actions"><button onClick={deviceVoice}>Use device voice</button><button onClick={()=>{window.speechSynthesis?.cancel();setAudioUrl('');setAudioNotice('Playback stopped.');}}>Stop audio</button></div>
+   {audioNotice&&<p role="status">{audioNotice}</p>}
    {busy&&<p role="status">Preparing recap…</p>}
    {notice&&<p role="alert">{notice}</p>}
    <p aria-live="polite">{answer}</p>
