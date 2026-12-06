@@ -143,6 +143,7 @@ export default function VideoAnalysis(){
   setModel('');
   try{
    setUploadPercent(0);
+   let currentStage='upload authorization';
    setProgress('Authorizing secure video upload…');
    const authorized=await fetch('/api/video-upload',{
     method:'POST',headers:{'Content-Type':'application/json'},
@@ -150,8 +151,10 @@ export default function VideoAnalysis(){
    });
    if(!authorized.ok)throw Error(await parseApiError(authorized));
    const {signedUrl,path,ticket}=await authorized.json() as {signedUrl:string;path:string;ticket:string};
+   currentStage='browser-to-storage transfer';
    setProgress('Uploading video directly to private storage…');
    await sendDirectUpload(signedUrl,file,controller.signal,setUploadPercent);
+   currentStage='server-side video retrieval and Gemini analysis';
    setProgress('Preparing complete Gemini video analysis…');
    const response=await fetch('/api/video-analysis',{
     method:'POST',headers:{'Content-Type':'application/json'},
@@ -185,7 +188,13 @@ export default function VideoAnalysis(){
    }
    if(!completed)throw Error('Gemini ended the request without returning an analysis.');
    setProgress('Complete video analysis finished.');
-  }catch(cause){setError(controller.signal.aborted?'Analysis cancelled. Temporary Gemini uploads are being cleaned up.':cause instanceof Error?cause.message:'Video analysis failed.');setProgress('');}
+  }catch(cause){
+    const raw=cause instanceof Error?cause.message:'Video analysis failed.';
+    const stageMessage=currentStage;
+    setError(controller.signal.aborted?'Analysis cancelled.':`Failed during ${stageMessage}: ${raw}${/network error|failed to fetch|load failed|networkerror/i.test(raw)?' Check whether Supabase Storage or Gemini is reachable.':''}`);
+    console.error('[video-analysis] Failure',stageMessage,raw);
+    setProgress('');
+   }
   finally{requestController.current=null;requestInFlight.current=false;setBusy(false);}
  }
 
