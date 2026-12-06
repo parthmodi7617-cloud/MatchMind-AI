@@ -4,7 +4,7 @@ import {useEffect,useRef,useState} from 'react';
 import type {MatchEvent,VerifiedObservation,VideoAnalysisResult} from '../lib/video-analysis';
 
 type AnalysisEvent={type:'stage';message:string}|{type:'model';model:string}|{type:'result';model:string;analysis:VideoAnalysisResult}|{type:'error';status:number;error:string};
-const MAX_VIDEO_BYTES=100*1024*1024;
+const MAX_VIDEO_BYTES=50*1024*1024;
 const MAX_DURATION_SECONDS=60*60;
 const ACCEPTED_TYPES=['video/mp4','video/webm','video/quicktime'];
 
@@ -25,6 +25,34 @@ function fileMimeType(file:File){
  if(extension==='webm')return 'video/webm';
  if(extension==='mov')return 'video/quicktime';
  return '';
+}
+
+async function parseApiError(response:Response){
+ const text=await response.text();
+ try{const payload=JSON.parse(text) as {error?:string};if(payload.error)return payload.error;}catch{}
+ if(response.status===413)return 'Video upload is too large for this service. Please choose a smaller file.';
+ if(response.status===429)return 'Upload or AI quota is exhausted. Please try again later.';
+ if(response.status===503)return 'Video analysis is temporarily unavailable. Please retry later.';
+ return `Request failed (HTTP ${response.status}). ${text.slice(0,150)}`;
+}
+
+function sendDirectUpload(url:string,file:File,signal:AbortSignal,onProgress:(percent:number)=>void):Promise<void>{
+ return new Promise((resolve,reject)=>{
+  const xhr=new XMLHttpRequest();
+  xhr.open('PUT',url,true);
+  xhr.setRequestHeader('Content-Type',file.type||'application/octet-stream');
+  xhr.upload.onprogress=event=>{if(event.lengthComputable)onProgress(Math.floor(event.loaded/event.total*100));};
+  xhr.onload=()=>{
+   if(xhr.status>=200&&xhr.status<300){onProgress(100);resolve();}
+   else reject(new Error(xhr.status===413?'Storage rejected this video because it exceeds the storage limit.':`Direct video upload failed (HTTP ${xhr.status}). Check storage quota and permissions.`));
+  };
+  xhr.onerror=()=>reject(new Error('Unable to upload the video. Check your connection and retry.'));
+  xhr.onabort=()=>reject(new DOMException('Upload cancelled.','AbortError'));
+  const abort=()=>xhr.abort();
+  signal.addEventListener('abort',abort,{once:true});
+  xhr.onloadend=()=>signal.removeEventListener('abort',abort);
+  xhr.send(file);
+ });
 }
 
 function EventTimeline({events,seek}:{events:MatchEvent[];seek:(timestamp:number)=>void}){
@@ -72,6 +100,7 @@ export default function VideoAnalysis(){
  const [model,setModel]=useState('');
  const [elapsed,setElapsed]=useState(0);
  const [dragging,setDragging]=useState(false);
+ const [uploadPercent,setUploadPercent]=useState(0);
 
  useEffect(()=>()=>{if(url)URL.revokeObjectURL(url)},[url]);
  useEffect(()=>()=>requestController.current?.abort(),[]);
@@ -88,10 +117,11 @@ export default function VideoAnalysis(){
   setDuration(null);
   setModel('');
   setProgress('');
+  setUploadPercent(0);
   const selectedMimeType=fileMimeType(selected);
   if(!selectedMimeType){setFile(null);setUrl('');setError('Choose an MP4, WebM, or QuickTime video.');return;}
   if(selected.size===0){setFile(null);setUrl('');setError('The selected video is empty.');return;}
-  if(selected.size>MAX_VIDEO_BYTES){setFile(null);setUrl('');setError('Choose a video no larger than 100 MB.');return;}
+  if(selected.size>MAX_VIDEO_BYTES){setFile(null);setUrl('');setError('Choose a video no larger than 50 MB.');return;}
   setFile(selected);
   setMimeType(selectedMimeType);
   setUrl(URL.createObjectURL(selected));
@@ -112,16 +142,22 @@ export default function VideoAnalysis(){
   setProgress('Preparing complete video…');
   setModel('');
   try{
-   const form=new FormData();
-   form.append('video',file,file.name);
-   form.append('mimeType',mimeType);
-   form.append('duration',String(duration));
-   setProgress('Uploading video for full-clip analysis…');
-  const response=await fetch('/api/video-analysis',{method:'POST',body:form,signal:controller.signal});
-   if(!response.ok){
-    const payload=await response.json() as {error?:string};
-    throw Error(payload.error||`Video analysis failed (HTTP ${response.status}).`);
-   }
+   setUploadPercent(0);
+   setProgress('Authorizing secure video upload…');
+   const authorized=await fetch('/api/video-upload',{
+    method:'POST',headers:{'Content-Type':'application/json'},
+    body:JSON.stringify({size:file.size,duration,mimeType}),signal:controller.signal
+   });
+   if(!authorized.ok)throw Error(await parseApiError(authorized));
+   const {signedUrl,path,ticket}=await authorized.json() as {signedUrl:string;path:string;ticket:string};
+   setProgress('Uploading video directly to private storage…');
+   await sendDirectUpload(signedUrl,file,controller.signal,setUploadPercent);
+   setProgress('Preparing complete Gemini video analysis…');
+   const response=await fetch('/api/video-analysis',{
+    method:'POST',headers:{'Content-Type':'application/json'},
+    body:JSON.stringify({path,ticket,size:file.size,duration,mimeType}),signal:controller.signal
+   });
+   if(!response.ok)throw Error(await parseApiError(response));
    if(!response.body)throw Error('Gemini returned an empty response.');
    const reader=response.body.getReader();
    const decoder=new TextDecoder();
@@ -134,7 +170,7 @@ export default function VideoAnalysis(){
     pending=lines.pop()||'';
     for(const line of lines){
      if(!line.trim())continue;
-     const event=JSON.parse(line) as AnalysisEvent;
+     let event:AnalysisEvent;try{event=JSON.parse(line) as AnalysisEvent;}catch{throw Error('The analysis service returned an unreadable response. Please retry.');}
      if(event.type==='stage')setProgress(event.message);
      if(event.type==='model'){setModel(event.model);setProgress('Analyzing the complete video…');}
      if(event.type==='result'){setAnalysis(event.analysis);setModel(event.model);completed=true;}
@@ -143,7 +179,7 @@ export default function VideoAnalysis(){
     if(done)break;
    }
    if(pending.trim()){
-    const event=JSON.parse(pending) as AnalysisEvent;
+    let event:AnalysisEvent;try{event=JSON.parse(pending) as AnalysisEvent;}catch{throw Error('The analysis service returned an incomplete response. Please retry.');}
     if(event.type==='error')throw Error(event.error||`Video analysis failed (HTTP ${event.status}).`);
     if(event.type==='result'){setAnalysis(event.analysis);setModel(event.model);completed=true;}
    }
@@ -171,7 +207,7 @@ export default function VideoAnalysis(){
   <div className={`video-drop ${dragging?'dragging':''}`} onDragEnter={event=>{event.preventDefault();if(!busy)setDragging(true);}} onDragOver={event=>event.preventDefault()} onDragLeave={event=>{if(!event.currentTarget.contains(event.relatedTarget as Node|null))setDragging(false);}} onDrop={event=>{event.preventDefault();setDragging(false);if(!busy)chooseVideo(event.dataTransfer.files[0]);}}>
    <label htmlFor="cricket-video-upload">Drop a video here or choose a file</label>
    <input id="cricket-video-upload" type="file" accept="video/mp4,video/webm,video/quicktime" disabled={busy} onChange={event=>chooseVideo(event.target.files?.[0])} style={{margin:'8px 0 0',maxWidth:'100%'}}/>
-   <small>MP4, WebM, or QuickTime · up to 100 MB · maximum 60 minutes</small>
+   <small>MP4, WebM, or QuickTime · up to 50 MB · maximum 60 minutes</small>
   </div>
   {url&&<>
    <video ref={player} src={url} controls playsInline preload="metadata" onLoadedMetadata={event=>{
@@ -188,6 +224,7 @@ export default function VideoAnalysis(){
     {busy&&<button type="button" onClick={cancelAnalysis}>Cancel analysis</button>}
   </div>
     {busy&&<p role="status" aria-live="polite">{progress||'Preparing full-video analysis…'}{model?` · Model: ${model}`:''} · Elapsed {formatTime(elapsed)}</p>}
+  {busy&&progress.startsWith('Uploading video directly')&&<progress aria-label="Video upload progress" max={100} value={uploadPercent} style={{width:'100%'}}/>}
   {error&&<p role="alert" style={{color:'#fca5a5'}}>{error}</p>}
   {analysis&&<>
    <p>Model: {model}</p>
