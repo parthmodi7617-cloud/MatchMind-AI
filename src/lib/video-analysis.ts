@@ -10,7 +10,6 @@ export type Verification={bowlingHandedness:BowlingHandedness;battingHandedness:
 export type VideoAnalysisResult={videoSummary:string;events:MatchEvent[];batting:CricketTechnique;bowling:CricketTechnique;fielding:CricketTechnique;scoringGaps:string[];tactics:TacticalIntelligence;keyMoments:MatchEvent[];beginnerExplanation:string;recommendations:StrategicRecommendations;limitations:string[];verification:Verification};
 
 const NOT_ESTABLISHED='Not established from the video.';
-const REQUIRED_OBSERVATION_CATEGORIES=['Bowling action','Delivery release','Ball trajectory','Pitch location','Bat-ball contact','Shot type','Runs scored','Wicket events','Visible fielding positions'];
 const record=(value:unknown):Record<string,unknown>=>value&&typeof value==='object'&&!Array.isArray(value)?value as Record<string,unknown>:{};
 const strings=(value:unknown,max=12):string[]=>Array.isArray(value)?value.filter((item):item is string=>typeof item==='string').slice(0,max).map(item=>item.slice(0,800)):[];
 const text=(value:unknown)=>typeof value==='string'&&value.trim()?value.trim().slice(0,2500):NOT_ESTABLISHED;
@@ -34,6 +33,8 @@ function handedness(value:unknown,duration:number,kind:'bowling'|'batting'):Bowl
  const timestamp=typeof item.timestamp==='number'&&Number.isFinite(item.timestamp)&&item.timestamp>=0&&item.timestamp<=duration?item.timestamp:null;
  let evidence=text(item.evidence);
  let confidenceValue=confidence(item.confidence);
+ // A low-confidence arm guess must never be displayed as a verified left/right classification.
+ if(isBowling&&confidenceValue==='Low')result='Cannot reliably determine';
  if(isBowling&&result!=='Cannot reliably determine'&&(timestamp===null||evidence===NOT_ESTABLISHED)){
   result='Cannot reliably determine';
   evidence='No timestamped visual evidence establishes which anatomical arm delivers the ball.';
@@ -81,10 +82,10 @@ function normalizeVerification(value:unknown,duration:number,result:Record<strin
   bowlingHandedness={...bowlingHandedness,value:'Cannot reliably determine',observation:'Conflicting bowling-arm claims appear in the generated report.',evidence:'The report contains inconsistent left-arm and right-arm descriptions; no single arm classification is safe to present.',timestamp:null,confidence:'Low'};
   conflicts.push('Bowling handedness conflicts with descriptions elsewhere in the report and is marked uncertain.');
  }
- const observations=Array.isArray(source.observations)?source.observations.slice(0,40).map(item=>verifiedObservation(item,duration)):[];
- for(const category of REQUIRED_OBSERVATION_CATEGORIES){
-  if(!observations.some(item=>item.category.toLowerCase()===category.toLowerCase()))observations.push({category,observation:NOT_ESTABLISHED,evidence:NOT_ESTABLISHED,timestamp:null,confidence:'Low'});
- }
+ // Do not manufacture a checklist of "Not established" rows.
+ // Show only claims accompanied by meaningful, timestamped visual evidence.
+ const observations=(Array.isArray(source.observations)?source.observations.slice(0,40).map(item=>verifiedObservation(item,duration)):[])
+  .filter(item=>item.timestamp!==null&&item.evidence!==NOT_ESTABLISHED&&item.observation!==NOT_ESTABLISHED);
  return {bowlingHandedness,battingHandedness,observations,conflicts:[...new Set(conflicts)].slice(0,12)};
 }
 
@@ -135,4 +136,14 @@ export function normalize(value:unknown,duration:number):VideoAnalysisResult{
   limitations:reportStrings(result.limitations,uncertainArm),
   verification
  };
+}
+
+/** Reject plausible-sounding reports that provide no useful cricket evidence. */
+export function hasUsefulVideoEvidence(report:VideoAnalysisResult):boolean{
+ const notKnown=(value:string)=>/^(not established|unknown|cannot reliably determine|not visible|unable to determine|unclear|n\/a)/i.test(value.trim());
+ const verified=report.verification.observations.filter(x=>x.timestamp!==null&&x.confidence!=='Low'&&x.evidence.length>=14);
+ const events=[...report.events,...report.keyMoments].filter(x=>x.evidence.length>=14&&!notKnown(x.evidence)&&x.confidence!=='Low');
+ const usefulSummary=report.videoSummary.length>90&&!notKnown(report.videoSummary);
+ const usefulTechnique=[...report.batting.observations,...report.bowling.observations,...report.fielding.observations].filter(x=>x.length>=20&&!notKnown(x));
+ return (verified.length>=2||events.length>=1||usefulTechnique.length>=3)&&usefulSummary;
 }
