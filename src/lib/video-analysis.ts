@@ -85,7 +85,10 @@ function normalizeVerification(value:unknown,duration:number,result:Record<strin
  // Do not manufacture a checklist of "Not established" rows.
  // Show only claims accompanied by meaningful, timestamped visual evidence.
  const observations=(Array.isArray(source.observations)?source.observations.slice(0,40).map(item=>verifiedObservation(item,duration)):[])
-  .filter(item=>item.timestamp!==null&&item.evidence!==NOT_ESTABLISHED&&item.observation!==NOT_ESTABLISHED);
+  .filter(item=>item.timestamp!==null&&item.evidence!==NOT_ESTABLISHED&&item.observation!==NOT_ESTABLISHED)
+  // Tactical understanding matters more than trivial clothing/background descriptions.
+  .filter(item=>!/(stripe|uniform|shirt color|hat color|shorts|pad color|shirt|socks)/i.test(item.category+' '+item.observation))
+  .sort((a,b)=>a.timestamp!-b.timestamp!);
  return {bowlingHandedness,battingHandedness,observations,conflicts:[...new Set(conflicts)].slice(0,12)};
 }
 
@@ -138,12 +141,25 @@ export function normalize(value:unknown,duration:number):VideoAnalysisResult{
  };
 }
 
-/** Reject plausible-sounding reports that provide no useful cricket evidence. */
-export function hasUsefulVideoEvidence(report:VideoAnalysisResult):boolean{
- const notKnown=(value:string)=>/^(not established|unknown|cannot reliably determine|not visible|unable to determine|unclear|n\/a)/i.test(value.trim());
- const verified=report.verification.observations.filter(x=>x.timestamp!==null&&x.confidence!=='Low'&&x.evidence.length>=14);
- const events=[...report.events,...report.keyMoments].filter(x=>x.evidence.length>=14&&!notKnown(x.evidence)&&x.confidence!=='Low');
- const usefulSummary=report.videoSummary.length>90&&!notKnown(report.videoSummary);
- const usefulTechnique=[...report.batting.observations,...report.bowling.observations,...report.fielding.observations].filter(x=>x.length>=20&&!notKnown(x));
- return (verified.length>=2||events.length>=1||usefulTechnique.length>=3)&&usefulSummary;
+/** Require relevant, temporally distributed events before accepting a whole-clip report.
+ * This cannot prove AI visual correctness, but it prevents a report about only the
+ * first second of a nine-second delivery from being shown as completed analysis.
+ */
+export function hasUsefulVideoEvidence(report:VideoAnalysisResult,duration:number):boolean{
+ const unknown=(v:string)=>['not established','unknown','cannot reliably determine','not visible','unable to determine','unclear','n/a'].some(prefix=>v.trim().toLowerCase().startsWith(prefix));
+ const allEvents=[...report.events,...report.keyMoments];
+ const genuine=allEvents.filter(e=>e.confidence!=='Low'&&e.evidence.length>=12&&!unknown(e.evidence));
+ const observations=report.verification.observations.filter(o=>o.timestamp!==null&&o.confidence!=='Low'&&o.evidence.length>=12);
+ const timestamps=[...genuine.map(e=>e.timestamp),...observations.map(o=>o.timestamp!)];
+ const hasEarly=timestamps.some(t=>t<=duration*0.38);
+ const hasLater=timestamps.some(t=>t>=duration*0.55);
+ const actionText=[...genuine.flatMap(e=>[e.title,e.description,e.evidence]),...observations.flatMap(o=>[o.category,o.observation])].join(' ').toLowerCase();
+ const words=actionText.split(/[^a-z]+/).filter(Boolean);
+ const hasBatting=words.some(w=>['bat','batter','batsman','stroke','shot','defend','defence','defense','contact','drive','pull','cut','hook','leave','block','batting'].includes(w));
+ const hasBowling=words.some(w=>['bowl','bowler','bowling','release','delivery','delivers','run','ball'].includes(w));
+ const usefulSummary=report.videoSummary.length>=70&&!unknown(report.videoSummary);
+ // Short clips need at least two meaningful moments. Longer clips also
+ // need actual visual evidence from after the midpoint.
+ return usefulSummary&&genuine.length+observations.length>=2&&hasBatting&&hasBowling&&
+  (duration<=4||(hasEarly&&hasLater));
 }

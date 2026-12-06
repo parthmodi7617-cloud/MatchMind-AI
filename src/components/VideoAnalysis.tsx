@@ -256,25 +256,31 @@ export default function VideoAnalysis(){
   {busy&&progress.startsWith('Uploading video directly')&&<progress aria-label="Video upload progress" max={100} value={uploadPercent} style={{width:'100%'}}/>}
   {error&&<p role="alert" style={{color:'#fca5a5'}}>{error}</p>}
   {analysis&&<>
-   <p>Model: {model}</p>
-    <div className="panel">
-     <h3>Verified Observations</h3>
-     <p>Timestamped visual evidence and qualitative confidence; uncertain claims remain unclassified.</p>
-     <VerificationRow label="Bowling arm" value={analysis.verification.bowlingHandedness.value} item={analysis.verification.bowlingHandedness} seek={seekTo}/>
-     <VerificationRow label="Batting stance" value={analysis.verification.battingHandedness.value} item={analysis.verification.battingHandedness} seek={seekTo}/>
-     {analysis.verification.observations.map((item,index)=><VerificationRow key={`${item.category}-${index}`} label={item.category} value={item.observation} item={item} seek={seekTo}/>)}
-     {analysis.verification.conflicts.length>0&&<div role="status"><h4>Unresolved contradictions</h4><ul>{analysis.verification.conflicts.map((conflict,index)=><li key={`conflict-${index}`}>{conflict}</li>)}</ul></div>}
-    </div>
-   <div className="live-grid">
-    <div className="panel"><h3>Video Summary</h3><p>{analysis.videoSummary}</p></div>
-    <div className="panel"><h3>Beginner-Friendly Explanation</h3><p>{analysis.beginnerExplanation}</p></div>
+   <p>Model: {model} · Complete-video report</p>
+   <div className="panel">
+    <h3>What happened in the full video?</h3>
+    <p>{analysis.videoSummary}</p>
    </div>
-  <div className="panel"><h3>Match Events &amp; Key Moments</h3><EventTimeline events={timeline} seek={seekTo}/></div>
-   <div className="live-grid">
-    <IntelligenceSection title="Batting Intelligence" observations={analysis.batting.observations} evidence={analysis.batting.evidence}/>
-    <IntelligenceSection title="Bowling Intelligence" observations={analysis.bowling.observations} evidence={analysis.bowling.evidence}/>
-    <IntelligenceSection title="Fielding Intelligence" observations={analysis.fielding.observations} evidence={analysis.fielding.evidence}/>
+   <div className="panel">
+    <h3>Delivery timeline — watch the full play</h3>
+    <EventTimeline events={timeline} seek={seekTo}/>
    </div>
+   <div className="live-grid">
+    <IntelligenceSection title="Batter's Footwork & Shot" observations={analysis.batting.observations} evidence={analysis.batting.evidence}/>
+    <IntelligenceSection title="Bowler's Action & Delivery" observations={analysis.bowling.observations} evidence={analysis.bowling.evidence}/>
+   </div>
+   <div className="panel">
+    <h3>Beginner-Friendly Explanation</h3><p>{analysis.beginnerExplanation}</p>
+   </div>
+   <div className="panel">
+    <h3>Supporting Video Evidence</h3>
+    <p>Visible cricket actions with timestamps and confidence; unclear details remain unverified.</p>
+    <VerificationRow label="Bowling arm" value={analysis.verification.bowlingHandedness.value} item={analysis.verification.bowlingHandedness} seek={seekTo}/>
+    <VerificationRow label="Batting stance" value={analysis.verification.battingHandedness.value} item={analysis.verification.battingHandedness} seek={seekTo}/>
+    {analysis.verification.observations.map((item,index)=><VerificationRow key={`${item.category}-${index}`} label={item.category} value={item.observation} item={item} seek={seekTo}/>)}
+    {analysis.verification.conflicts.length>0&&<div role="status"><h4>Unresolved contradictions</h4><ul>{analysis.verification.conflicts.map((conflict,index)=><li key={`conflict-${index}`}>{conflict}</li>)}</ul></div>}
+   </div>
+   <IntelligenceSection title="Fielding Intelligence" observations={analysis.fielding.observations} evidence={analysis.fielding.evidence}/>
    <div className="live-grid">
     <div className="panel"><h3>Tactical Intelligence</h3><h4>Observed strategies</h4><ul>{(analysis.tactics.strategies.length?analysis.tactics.strategies:['No strategy can be established from the visible evidence.']).map((item,index)=><li key={`strategy-${index}`}>{item}</li>)}</ul><h4>Effectiveness</h4><ul>{(analysis.tactics.effectiveness.length?analysis.tactics.effectiveness:['Effectiveness is not established by the available video.']).map((item,index)=><li key={`effectiveness-${index}`}>{item}</li>)}</ul><h4>Possible alternatives</h4><ul>{(analysis.tactics.alternatives.length?analysis.tactics.alternatives:['No evidence-based alternative can be established.']).map((item,index)=><li key={`alternative-${index}`}>{item}</li>)}</ul></div>
     <div className="panel"><h3>Potential Scoring Gaps</h3><ul>{(analysis.scoringGaps.length?analysis.scoringGaps:['No scoring gap can be established from visible field positions.']).map((item,index)=><li key={`gap-${index}`}>{item}</li>)}</ul></div>

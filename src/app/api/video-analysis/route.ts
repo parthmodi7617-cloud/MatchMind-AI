@@ -184,10 +184,45 @@ async function deleteGeminiFile(file:UploadedGeminiFile,key:string){
 }
 
 function promptFor(duration:number){
- return `Analyze the complete ${duration.toFixed(1)}-second cricket video in chronological order, using only what is visibly shown. This is an evidence-first cricket review, not a general prediction.
-Describe the observable bowler run-up and EXACT anatomical arm that releases the ball (Left-arm or Right-arm), checking release and follow-through at a precise timestamp. Do not confuse camera left and anatomical left. If visually uncertain, say Cannot reliably determine: never guess. Identify visible batting stance, shot (e.g. pull, drive, cut), bat-ball contact and any visible outcome, but do not invent runs, wickets, identities, pitch points or off-camera fielders. Support all high/medium confidence claims with evidence and timestamps. Give a concise summary and beginner explanation.
-Write at most 6 clear key moments and 8 verified observations. Omit categories absent from the footage, rather than writing long lists of 'Not established'. Distinguish observations from possible tactics.
-Respond ONLY with JSON keys: videoSummary (string); events (array of {timestamp:number,type:string,title:string,description:string,evidence:string,interpretation:string,confidence:"High"|"Medium"|"Low"}); batting, bowling, fielding (each {observations:string[],evidence:string[]}); scoringGaps (string[]); tactics ({strategies:string[],effectiveness:string[],alternatives:string[]}); keyMoments (same event array); beginnerExplanation (string); recommendations ({batting:string[],bowling:string[],fielding:string[]}); limitations (string[]); verification ({bowlingHandedness:{value:"Left-arm"|"Right-arm"|"Cannot reliably determine",observation:string,evidence:string,timestamp:number|null,confidence:string},battingHandedness:{value:"Left-handed"|"Right-handed"|"Unknown",observation:string,evidence:string,timestamp:number|null,confidence:string},observations:array of {category:string,observation:string,evidence:string,timestamp:number|null,confidence:string},conflicts:string[]}). Each verified handedness claim needs a timestamp and direct anatomical visual evidence. Never fabricate visual details.`;
+ const first=(duration*0.25).toFixed(1);
+ const middle=(duration*0.50).toFixed(1);
+ const late=(duration*0.75).toFixed(1);
+ return `You are analyzing ONE COMPLETE, REAL cricket video of ${duration.toFixed(1)} seconds. Your job is to explain what actually occurs from START TO FINISH. Do not stop after describing the setup or the first second. The full video is attached before this prompt.
+
+MANDATORY TEMPORAL PROCEDURE:
+(1) Inspect 00:00 through ${first}s: bowler approach, field and batter setup.
+(2) Inspect ${first}s through ${middle}s: approach, bowling arm, delivery stride and visible release.
+(3) Inspect ${middle}s through ${late}s: ball travel, striker's footwork, bat swing, shot selection and any visible contact.
+(4) Inspect ${late}s through ${duration.toFixed(1)}s: follow-through, ball travel, fielding response and visible outcome.
+These are ANALYSIS CHECKPOINTS, not claims that a particular event must occur at those times. Locate real events at their actual timestamps, never manufacture timestamps. If video contains replays or camera changes, describe those as separate visual phases; do not assume one continuous delivery.
+
+CRICKET PRIORITIES (in this order):
+1. Batter's actual action: stance, movement, shot type (including defensive block if CLEARLY visible), approximate contact point, bat follow-through, and whether the ball appears defended, left, struck or missed. Explain the batter's likely intent separately from what is visibly proven.
+2. Bowler's run-up, anatomical LEFT or RIGHT releasing arm (not image/screen left vs right!), delivery and follow-through. Give handedness ONLY when an unobstructed release establishes it; otherwise Cannot reliably determine with Low confidence.
+3. Ball movement, visible fielding and resulting play. Never invent exact line, length, shot type, runs or wickets if footage does not show them.
+4. Provide a coherent beginning-to-end explanation of the ENTIRE clip, in ordinary cricket language, with a useful beginner explanation and tactical interpretation grounded in the action.
+
+NO filler about kit colors, hat, stripes, shirt, umpire clothing or background unless directly important to a cricket event. Do not replace actual action analysis with generic rules or a first-second-only object inventory. Do not include categories that cannot be observed. Evidence entries and match events must span the meaningful phases of the entire video. If a shot or release is not visible, accurately state the limitation in limitations rather than inventing the action. Timestamp seconds are floats between 0 and ${duration.toFixed(1)}. Confidence High/Medium/Low must reflect the actual visibility. Do not contradict handedness between sections.
+
+Return JSON ONLY with precisely these keys:
+videoSummary:string (connected 3-6 sentence narrative of beginning, actual delivery and outcome);
+events:array of {timestamp:number,type:string,title:string,description:string,evidence:string,interpretation:string,confidence:"High"|"Medium"|"Low"};
+batting:{observations:string[],evidence:string[]};
+bowling:{observations:string[],evidence:string[]};
+fielding:{observations:string[],evidence:string[]};
+scoringGaps:string[];
+tactics:{strategies:string[],effectiveness:string[],alternatives:string[]};
+keyMoments:array of events, centered on run-up/release, batter movement/shot and outcome when visible;
+beginnerExplanation:string;
+recommendations:{batting:string[],bowling:string[],fielding:string[]};
+limitations:string[];
+verification:{
+ bowlingHandedness:{value:"Left-arm"|"Right-arm"|"Cannot reliably determine",observation:string,evidence:string,timestamp:number|null,confidence:"High"|"Medium"|"Low"},
+ battingHandedness:{value:"Left-handed"|"Right-handed"|"Unknown",observation:string,evidence:string,timestamp:number|null,confidence:"High"|"Medium"|"Low"},
+ observations:array of {category:string,observation:string,evidence:string,timestamp:number|null,confidence:"High"|"Medium"|"Low"},
+ conflicts:string[]
+}.
+Return specific, cricket-relevant observations at actual early, middle and late timestamps whenever footage permits. Never fabricate visual evidence to satisfy the format.`;
 }
 
 function makeParts(prompt:string,mimeType:GeminiMime,model:string,inlineData?:string,fileUri?:string){
@@ -238,7 +273,7 @@ export async function POST(req:Request){
      if(Date.now()-analysisStartedAt>ANALYSIS_DEADLINE)break;
      emit({type:'model',model});
         const parts=makeParts(promptFor(video.duration),video.mimeType,model,inlineData,temporaryFile?.uri);
-        const body=JSON.stringify({contents:[{parts}],generationConfig:{responseMimeType:'application/json',temperature:0.1,maxOutputTokens:5000,...(model.startsWith('gemini-2.5-')?{thinkingConfig:{thinkingBudget:0}}:{})}});
+        const body=JSON.stringify({contents:[{parts}],generationConfig:{responseMimeType:'application/json',temperature:0.1,maxOutputTokens:6000,...(model.startsWith('gemini-2.5-')?{thinkingConfig:{thinkingBudget:256}}:{})}});
      for(let retry=0;retry<=TRANSIENT_RETRIES;retry++){
          if(req.signal.aborted)return;
          const remaining=ANALYSIS_DEADLINE-(Date.now()-analysisStartedAt);
@@ -256,9 +291,9 @@ export async function POST(req:Request){
        try{
         const output=mapOutput(await response.json());
         const analysis=normalize(JSON.parse(output),video.duration);
-        if(!hasUsefulVideoEvidence(analysis)){
+        if(!hasUsefulVideoEvidence(analysis,video.duration)){
          console.warn('[video-analysis] Model produced insufficient video evidence',model);
-         lastFailure={status:422,message:'Gemini did not extract enough verified cricket detail from the video.',body:'',retryAfter:null};
+         lastFailure={status:422,message:'Gemini returned an incomplete cricket analysis without batting, bowling, and full-timeline evidence.',body:'',retryAfter:null};
          break; // Try next compatible model if there is time left.
         }
         emit({type:'result',model,analysis});
@@ -289,7 +324,7 @@ export async function POST(req:Request){
     }
     const last=lastFailure;
     const detail=last?.message||'All discovered compatible models failed.';
-    const message=last?.status===422?'Gemini could not verify enough visual cricket details to produce a trustworthy report. Try a clearer or shorter cricket clip with a visible bowling release and batter action.':last&&[401,403,429].includes(last.status)?errorMessage(last.status,detail,models.at(-1)||primary):`Gemini did not complete the video analysis within the fast processing window. Try a shorter or compressed video, or retry when Gemini is less busy. ${last?`Last provider response: HTTP ${last.status}. ${detail}`:''}`;
+    const message=last?.status===422?'Gemini did not analyze the full cricket sequence with sufficient batting and bowling evidence. A partial first-second report was rejected. Try a clearer clip or re-upload to retry.':last&&[401,403,429].includes(last.status)?errorMessage(last.status,detail,models.at(-1)||primary):`Gemini did not complete the video analysis within the fast processing window. Try a shorter or compressed video, or retry when Gemini is less busy. ${last?`Last provider response: HTTP ${last.status}. ${detail}`:''}`;
     emit({type:'error',status:last&&[400,401,403,422,429].includes(last.status)?last.status:503,error:message});
     controller.close();
    }catch(error){

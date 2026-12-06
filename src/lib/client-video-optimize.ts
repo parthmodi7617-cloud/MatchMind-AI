@@ -3,6 +3,26 @@
  * chronological action while reducing huge phone/camera bitrates. Optional:
  * browsers without canvas recording fall back to the original video.
  */
+/** Check playable duration before handing a re-encoded clip to the AI. */
+async function readEncodedDuration(blob:Blob,signal:AbortSignal):Promise<number|null>{
+ const probe=document.createElement('video');
+ const url=URL.createObjectURL(blob);
+ try{
+  probe.preload='metadata';
+  probe.muted=true;
+  probe.src=url;
+  return await new Promise<number|null>(resolve=>{
+   const finish=(result:number|null)=>{clearTimeout(timer);probe.onloadedmetadata=null;probe.onerror=null;resolve(result);};
+   const timer=setTimeout(()=>finish(null),7000);
+   probe.onloadedmetadata=()=>finish(Number.isFinite(probe.duration)&&probe.duration>0?probe.duration:null);
+   probe.onerror=()=>finish(null);
+   if(signal.aborted)finish(null);
+  });
+ }finally{
+  probe.removeAttribute('src');probe.load();URL.revokeObjectURL(url);
+ }
+}
+
 export async function optimizeCricketVideo(
  original:File,
  duration:number,
@@ -28,7 +48,8 @@ export async function optimizeCricketVideo(
   video.playsInline=true;
   video.preload='auto';
   video.src=src;
-  video.style.cssText='position:fixed;width:1px;height:1px;opacity:0.01;pointer-events:none;top:0;left:0;z-index:-1';
+  // Keep the source actively rendered: some browsers throttle a fully hidden video.
+  video.style.cssText='position:fixed;width:2px;height:2px;opacity:0.01;pointer-events:none;top:0;left:0;z-index:-1';
   document.body.appendChild(video);
   await new Promise<void>((resolve,reject)=>{
    if(signal.aborted){reject(new DOMException('Cancelled','AbortError'));return;}
@@ -42,16 +63,17 @@ export async function optimizeCricketVideo(
   canvas.width=Math.max(2,Math.round(width*scale/2)*2);
   canvas.height=Math.max(2,Math.round(height*scale/2)*2);
   if(typeof canvas.captureStream!=='function')return original;
-  stream=canvas.captureStream(12);
-  recorder=new MediaRecorder(stream,{mimeType:mime,videoBitsPerSecond:650000});
+  stream=canvas.captureStream(24);
+  recorder=new MediaRecorder(stream,{mimeType:mime,videoBitsPerSecond:1050000});
   const parts:Blob[]=[];
   const finished=new Promise<Blob>((resolve,reject)=>{
    recorder!.ondataavailable=e=>{if(e.data.size)parts.push(e.data)};
    recorder!.onerror=()=>reject(new Error('Video encoder unavailable'));
    recorder!.onstop=()=>resolve(new Blob(parts,{type:mime.split(';')[0]}));
   });
+  let finalFrameTime=0;
   const render=()=>{
-   if(video.readyState>=2)ctx.drawImage(video,0,0,canvas.width,canvas.height);
+   if(video.readyState>=2){ctx.drawImage(video,0,0,canvas.width,canvas.height);finalFrameTime=video.currentTime;}
    if(!video.paused&&!video.ended)drawId=requestAnimationFrame(render);
   };
   const stop=()=>{cancelAnimationFrame(drawId);if(recorder?.state==='recording')recorder.stop();};
@@ -65,7 +87,17 @@ export async function optimizeCricketVideo(
   const blob=await finished;
   if(signal.aborted)throw new DOMException('Cancelled','AbortError');
   const extension=mime.startsWith('video/mp4')?'mp4':'webm';
-  if(blob.size<2048||blob.size>=original.size)return original;
+  // Never submit an incomplete accelerated recording as a complete-video analysis.
+  // Verify both source playback coverage and the encoded file's timeline.
+  if(finalFrameTime<duration-0.45||blob.size<2048||blob.size>=original.size){
+   onProgress('Full video compression was incomplete; using the original clip…');
+   return original;
+  }
+  const verifiedDuration=await readEncodedDuration(blob,signal);
+  if(!verifiedDuration||verifiedDuration<duration-0.65||verifiedDuration>duration+3){
+   onProgress('Compressed clip did not preserve the complete timeline; using original video…');
+   return original;
+  }
   onProgress('Video optimized · sending complete clip to AI…');
   return new File([blob],`matchmind-optimized.${extension}`,{type:blob.type});
  }catch(error){
