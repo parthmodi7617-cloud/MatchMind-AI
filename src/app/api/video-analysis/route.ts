@@ -3,16 +3,17 @@ import {downloadStoredVideo,deleteStoredVideo,verifyTicket,MAX_STORED_VIDEO_BYTE
 
 export const maxDuration=300;
 
-const FALLBACK_MODELS=['gemini-3.8-flash','gemini-3.7-flash','gemini-3.6-flash'];
+const FALLBACK_MODELS=['gemini-2.5-flash','gemini-3.8-flash','gemini-3.7-flash','gemini-3.6-flash'];
 const CACHE_DURATION=5*60*1000;
 const MAX_VIDEO_BYTES=MAX_STORED_VIDEO_BYTES;
 const MAX_DURATION_SECONDS=60*60;
 const INLINE_VIDEO_BYTES=14*1024*1024;
 const INLINE_DURATION_SECONDS=60;
-const TRANSIENT_RETRIES=1;
+const TRANSIENT_RETRIES=0;
 const MODEL_LIST_TIMEOUT=10000;
 const PROVIDER_TIMEOUT=30000;
-const GENERATE_TIMEOUT=180000;
+const GENERATE_TIMEOUT=70000;
+const ANALYSIS_DEADLINE=105000;
 const FILE_PROCESSING_TIMEOUT=120000;
 let modelCache:{expiresAt:number;models:Set<string>}|undefined;
 
@@ -41,7 +42,7 @@ function logProviderFailure(label:string,model:string|undefined,failure:Provider
 }
 
 async function discoverCompatibleModels(key:string,primary:string):Promise<string[]>{
- if(modelCache&&modelCache.expiresAt>Date.now())return [primary,...FALLBACK_MODELS].filter((model,index,all)=>all.indexOf(model)===index&&modelCache!.models.has(model));
+ if(modelCache&&modelCache.expiresAt>Date.now())return ['gemini-2.5-flash',primary,...FALLBACK_MODELS].filter((model,index,all)=>all.indexOf(model)===index&&modelCache!.models.has(model));
  const available=new Set<string>();
  let pageToken='';
  for(let page=0;page<4;page++){
@@ -180,10 +181,9 @@ function promptFor(duration:number){
 
 function makeParts(prompt:string,mimeType:GeminiMime,model:string,inlineData?:string,fileUri?:string){
  const videoPart=inlineData?{inlineData:{mimeType,data:inlineData}}:{fileData:{mimeType,fileUri}};
- const supportsAgenticVideo=model==='gemini-3.8-flash'||model==='gemini-3.6-flash';
- const videoProcessing=supportsAgenticVideo?{mediaProcessing:'AGENTIC'}:{};
- const mediaResolution=supportsAgenticVideo?{mediaResolution:{level:'MEDIA_RESOLUTION_HIGH'}}:{};
- const videoInput={...videoPart,...videoProcessing,...mediaResolution};
+ // The standard full-video request avoids the much slower agentic/high-resolution pass.
+ // Gemini still inspects the full file; this is not a still-frame shortcut.
+ const videoInput=videoPart;
  return [videoInput,{text:prompt}];
 }
 
@@ -199,7 +199,7 @@ export async function POST(req:Request){
  try{video=await validateVideoRequest(req);}
  catch(error){const failure=error as Error&{status?:number};return Response.json({error:failure.message||'Invalid video upload.'},{status:failure.status||400});}
  const storedPath=video.storedPath;
- const primary=(process.env.GEMINI_MODEL||'gemini-3.8-flash').replace(/^models\//,'').trim();
+ const primary=(process.env.GEMINI_MODEL||'gemini-2.5-flash').replace(/^models\//,'').trim();
  let models:string[];
  try{models=await discoverCompatibleModels(key,primary);}
  catch(error){if(storedPath)await deleteStoredVideo(storedPath);const failure=error as ProviderFailure;const status=[400,401,403,429].includes(failure.status)?failure.status:503;return Response.json({error:errorMessage(failure.status||503,failure.message||'Unable to verify available models.',primary)},{status});}
@@ -210,6 +210,7 @@ export async function POST(req:Request){
   const emit=(event:AnalysisEvent)=>controller.enqueue(encoder.encode(`${JSON.stringify(event)}\n`));
   void (async()=>{
    let temporaryFile:UploadedGeminiFile|undefined;
+   const analysisStartedAt=Date.now();
    try{
     const useFilesApi=video.file.size>INLINE_VIDEO_BYTES||video.duration>INLINE_DURATION_SECONDS;
     let inlineData:string|undefined;
@@ -223,14 +224,17 @@ export async function POST(req:Request){
     }
     let lastFailure:ProviderFailure|undefined;
     for(const model of models){
+     if(Date.now()-analysisStartedAt>ANALYSIS_DEADLINE)break;
      emit({type:'model',model});
         const parts=makeParts(promptFor(video.duration),video.mimeType,model,inlineData,temporaryFile?.uri);
         const body=JSON.stringify({contents:[{parts}],generationConfig:{responseMimeType:'application/json',temperature:0.2,maxOutputTokens:8192}});
      for(let retry=0;retry<=TRANSIENT_RETRIES;retry++){
          if(req.signal.aborted)return;
+         const remaining=ANALYSIS_DEADLINE-(Date.now()-analysisStartedAt);
+         if(remaining<5000)break;
       let response:Response;
       try{
-       response=await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`,{method:'POST',headers:{'Content-Type':'application/json','x-goog-api-key':key},body,signal:AbortSignal.any([req.signal,AbortSignal.timeout(GENERATE_TIMEOUT)])});
+       response=await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`,{method:'POST',headers:{'Content-Type':'application/json','x-goog-api-key':key},body,signal:AbortSignal.any([req.signal,AbortSignal.timeout(Math.min(GENERATE_TIMEOUT,remaining))])});
       }catch(error){
           if(req.signal.aborted)return;
        lastFailure={status:503,message:error instanceof Error?error.message:'Network error',body:'',retryAfter:null};
@@ -269,7 +273,7 @@ export async function POST(req:Request){
     }
     const last=lastFailure;
     const detail=last?.message||'All discovered compatible models failed.';
-    const message=last&&[401,403,429].includes(last.status)?errorMessage(last.status,detail,models.at(-1)||primary):`Gemini video analysis is temporarily unavailable. No compatible model completed the request. ${last?`Last provider response: HTTP ${last.status}. ${detail}`:''}`;
+    const message=last&&[401,403,429].includes(last.status)?errorMessage(last.status,detail,models.at(-1)||primary):`Gemini did not complete the video analysis within the fast processing window. Try a shorter or compressed video, or retry when Gemini is less busy. ${last?`Last provider response: HTTP ${last.status}. ${detail}`:''}`;
     emit({type:'error',status:last&&[400,401,403,429].includes(last.status)?last.status:503,error:message});
     controller.close();
    }catch(error){
