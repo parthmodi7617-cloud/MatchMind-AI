@@ -102,6 +102,7 @@ export default function VideoAnalysis(){
  const [elapsed,setElapsed]=useState(0);
  const [dragging,setDragging]=useState(false);
  const [uploadPercent,setUploadPercent]=useState(0);
+ const [processingInfo,setProcessingInfo]=useState('');
 
  useEffect(()=>()=>{if(url)URL.revokeObjectURL(url)},[url]);
  useEffect(()=>()=>requestController.current?.abort(),[]);
@@ -119,6 +120,7 @@ export default function VideoAnalysis(){
   setModel('');
   setProgress('');
   setUploadPercent(0);
+  setProcessingInfo('');
   const selectedMimeType=fileMimeType(selected);
   if(!selectedMimeType){setFile(null);setUrl('');setError('Choose an MP4, WebM, or QuickTime video.');return;}
   if(selected.size===0){setFile(null);setUrl('');setError('The selected video is empty.');return;}
@@ -148,6 +150,8 @@ export default function VideoAnalysis(){
    currentStage='local video optimization';
    setProgress('Preparing faster full-video analysis…');
    const inputFile=await optimizeCricketVideo(file,duration,controller.signal,setProgress);
+   const optimized=inputFile!==file;
+   setProcessingInfo(optimized?`Full clip preserved · optimized ${formatBytes(file.size)} → ${formatBytes(inputFile.size)}`:`Using original ${formatBytes(file.size)} video (browser optimization was unavailable or incomplete)`);
    const inputMime=fileMimeType(inputFile);
    if(!inputMime)throw Error('Optimized video format is unsupported.');
    let response:Response;
@@ -252,7 +256,8 @@ export default function VideoAnalysis(){
    <button type="button" disabled={!file||duration===null||busy} onClick={analyze}>{busy?'Analyzing complete video…':'Analyze Complete Video'}</button>
     {busy&&<button type="button" onClick={cancelAnalysis}>Cancel analysis</button>}
   </div>
-    {busy&&<p role="status" aria-live="polite">{progress||'Preparing full-video analysis…'}{model?` · Model: ${model}`:''} · Elapsed {formatTime(elapsed)}</p>}
+    {processingInfo&&<p role="status" style={{color:'#8beac0'}}>{processingInfo}</p>}
+  {busy&&<p role="status" aria-live="polite">{progress||'Preparing full-video analysis…'}{model?` · Model: ${model}`:''} · Elapsed {formatTime(elapsed)}</p>}
   {busy&&progress.startsWith('Uploading video directly')&&<progress aria-label="Video upload progress" max={100} value={uploadPercent} style={{width:'100%'}}/>}
   {error&&<p role="alert" style={{color:'#fca5a5'}}>{error}</p>}
   {analysis&&<>

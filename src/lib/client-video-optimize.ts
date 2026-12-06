@@ -71,9 +71,25 @@ export async function optimizeCricketVideo(
    recorder!.onerror=()=>reject(new Error('Video encoder unavailable'));
    recorder!.onstop=()=>resolve(new Blob(parts,{type:mime.split(';')[0]}));
   });
+  let firstFrameTime=Number.POSITIVE_INFINITY;
   let finalFrameTime=0;
+  let uniqueFrames=0;
+  let lastObservedTime=-1;
+  let largestGap=0;
+  // requestAnimationFrame can draw duplicates; count unique video times to
+  // verify the actual beginning-to-end visual sequence was captured.
   const render=()=>{
-   if(video.readyState>=2){ctx.drawImage(video,0,0,canvas.width,canvas.height);finalFrameTime=video.currentTime;}
+   if(video.readyState>=2){
+    const t=video.currentTime;
+    ctx.drawImage(video,0,0,canvas.width,canvas.height);
+    if(t>lastObservedTime+0.025){
+     if(lastObservedTime>=0)largestGap=Math.max(largestGap,t-lastObservedTime);
+     firstFrameTime=Math.min(firstFrameTime,t);
+     lastObservedTime=t;
+     finalFrameTime=Math.max(finalFrameTime,t);
+     uniqueFrames++;
+    }
+   }
    if(!video.paused&&!video.ended)drawId=requestAnimationFrame(render);
   };
   const stop=()=>{cancelAnimationFrame(drawId);if(recorder?.state==='recording')recorder.stop();};
@@ -89,12 +105,18 @@ export async function optimizeCricketVideo(
   const extension=mime.startsWith('video/mp4')?'mp4':'webm';
   // Never submit an incomplete accelerated recording as a complete-video analysis.
   // Verify both source playback coverage and the encoded file's timeline.
-  if(finalFrameTime<duration-0.45||blob.size<2048||blob.size>=original.size){
+  if(firstFrameTime>0.8||finalFrameTime<duration-0.45||
+    uniqueFrames<Math.max(14,Math.floor(duration*6))||
+    largestGap>1.5||blob.size<2048||blob.size>=original.size){
    onProgress('Full video compression was incomplete; using the original clip…');
    return original;
   }
   const verifiedDuration=await readEncodedDuration(blob,signal);
-  if(!verifiedDuration||verifiedDuration<duration-0.65||verifiedDuration>duration+3){
+  // Chrome MediaRecorder WebM commonly has duration=Infinity / missing duration
+  // despite containing the complete playable recording. In that case verify
+  // coverage via the original decoded frame timeline instead of discarding it.
+  const unknownWebmDuration=(verifiedDuration===null&&mime.startsWith('video/webm'));
+  if(!unknownWebmDuration&&(!verifiedDuration||verifiedDuration<duration-0.65||verifiedDuration>duration+3)){
    onProgress('Compressed clip did not preserve the complete timeline; using original video…');
    return original;
   }
