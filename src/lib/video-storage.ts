@@ -45,6 +45,28 @@ export function verifyTicket(path:string,mime:StoredMime,size:number,duration:nu
 function authHeaders(extra:Record<string,string>={}){
  return {...configuration().headers,...extra};
 }
+// Supabase storage can intermittently reset connections. Retry only short,
+// transient failures and identify the stage in errors rather than returning "network error".
+async function storageFetch(url:string,options:RequestInit,stage:string):Promise<Response>{
+ let last:unknown;
+ for(let attempt=0;attempt<3;attempt++){
+  try{
+   const response=await fetch(url,{...options,signal:options.signal?AbortSignal.any([options.signal,AbortSignal.timeout(25000)]):AbortSignal.timeout(25000)});
+   if(![408,429,500,502,503,504].includes(response.status)||attempt===2)return response;
+   await response.body?.cancel();
+  }catch(error){
+   if(options.signal?.aborted)throw error;
+   last=error;
+   if(attempt===2){
+    console.error('[video-storage] Connection failed at',stage,error instanceof Error?error.name:'Unknown');
+    throw Object.assign(new Error(`Storage network connection failed during ${stage}. Check Supabase availability and retry.`),{status:503});
+   }
+  }
+  await new Promise(resolve=>setTimeout(resolve,400*(attempt+1)));
+ }
+ throw Object.assign(new Error(`Storage request failed during ${stage}: ${last instanceof Error?last.name:'Unknown'}`),{status:503});
+}
+
 async function storageError(response:Response,description:string){
  const text=(await response.text()).slice(0,500);
  // Do not return sensitive provider internals to users.
@@ -53,7 +75,7 @@ async function storageError(response:Response,description:string){
 }
 export async function prepareStorageBucket(){
  const {base}=configuration();
- const lookup=await fetch(`${base}/storage/v1/bucket/${VIDEO_BUCKET}`,{headers:authHeaders(),cache:'no-store'});
+ const lookup=await storageFetch(`${base}/storage/v1/bucket/${VIDEO_BUCKET}`,{headers:authHeaders(),cache:'no-store'},'checking the video bucket');
  if(lookup.ok){
   const data=await lookup.json() as {public?:boolean};
   if(data.public)throw Object.assign(new Error('The temporary video bucket must be private.'),{status:503});
@@ -79,10 +101,10 @@ export async function prepareStorageBucket(){
    :'Unable to inspect the video storage bucket. Check Supabase Storage availability.';
   throw Object.assign(new Error(issue),{status:503});
  }
- const created=await fetch(`${base}/storage/v1/bucket`,{
+ const created=await storageFetch(`${base}/storage/v1/bucket`,{
   method:'POST',headers:authHeaders({'Content-Type':'application/json'}),
   body:JSON.stringify({id:VIDEO_BUCKET,name:VIDEO_BUCKET,public:false,file_size_limit:MAX_STORED_VIDEO_BYTES,allowed_mime_types:['video/mp4','video/webm','video/quicktime']})
- });
+ },'creating the video bucket');
  if(!created.ok&&created.status!==409)throw await storageError(created,'Unable to create private video bucket');
 }
 export async function createSignedVideoUpload(mime:StoredMime,size:number,duration:number){
@@ -93,7 +115,7 @@ export async function createSignedVideoUpload(mime:StoredMime,size:number,durati
  const path=filePath(mime);
  const {base}=configuration();
  const endpoint=`${base}/storage/v1/object/upload/sign/${VIDEO_BUCKET}/${path}`;
- const response=await fetch(endpoint,{method:'POST',headers:authHeaders({'Content-Type':'application/json'}),body:'{}'});
+ const response=await storageFetch(endpoint,{method:'POST',headers:authHeaders({'Content-Type':'application/json'}),body:'{}'},'creating a signed upload');
  if(!response.ok)throw await storageError(response,'Unable to authorize direct video upload');
  const data=await response.json() as {url?:string};
  if(!data.url)throw Object.assign(new Error('Supabase did not issue an upload authorization.'),{status:503});
@@ -107,9 +129,9 @@ export async function createSignedVideoUpload(mime:StoredMime,size:number,durati
 export async function downloadStoredVideo(path:string,size:number,signal:AbortSignal){
  assertPath(path);
  const {base}=configuration();
- const response=await fetch(`${base}/storage/v1/object/${VIDEO_BUCKET}/${path}`,{
+ const response=await storageFetch(`${base}/storage/v1/object/${VIDEO_BUCKET}/${path}`,{
   headers:authHeaders(),cache:'no-store',signal
- });
+ },'downloading the video for Gemini');
  if(!response.ok)throw await storageError(response,'Unable to retrieve temporary video');
  const reported=Number(response.headers.get('content-length'));
  if(Number.isFinite(reported)&&reported>MAX_STORED_VIDEO_BYTES)throw Object.assign(new Error('Temporary video exceeded size restrictions.'),{status:413});
