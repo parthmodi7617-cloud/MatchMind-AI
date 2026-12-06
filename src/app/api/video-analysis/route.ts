@@ -184,36 +184,17 @@ async function deleteGeminiFile(file:UploadedGeminiFile,key:string){
 }
 
 function promptFor(duration:number){
- return `You are a cricket video analyst. Analyze the actual entire ${duration.toFixed(1)}-second video, not general cricket knowledge. Be specific: explain the visible run-up, bowling release, batting stroke, and fielders whenever clearly visible. Prioritize useful observations over filling categories.
-CRITICAL bowling-arm check: identify the ANATOMICAL arm holding and releasing the ball at the instant of release. Examine arm motion before/at/after release. Camera left/right is NOT anatomical left/right; do not assume the bowler is right-arm. Carefully account for front/rear/side camera and mirrored clips. If identifiable, output exactly Left-arm or Right-arm with timestamp, distinct visible release-arm evidence and confidence High or Medium. If not demonstrable from video, output Cannot reliably determine, Low; do not guess or repeat a guess in the summary.
-For batting stance report Left-handed or Right-handed only when footage shows stance/grip clearly. Explain the shot played, footwork, fielding and delivery outcome in a connected chronological narrative. Describe ball movement, pitch location, score or wicket ONLY when visible or supported by an on-screen graphic. A pull shot must not be described as something else without visible evidence.
-Output no fabricated events, fielders, score, names or speeds. A category absent from the clip should be OMITTED from verification.observations entirely, not filled with 'Not established'. Include at least two timestamped, direct visual cricket observations when genuinely visible. Every observation must give exact evidence and whether High/Medium/Low confidence; avoid empty text.
-Return a coherent cricket-specific report in simple English with evidence and timestamps in seconds (0 to ${duration.toFixed(1)}). Focus on what really happened, not generic strategy. Separate directly visible facts from hypothetical tactical inferences. Return only valid JSON with these top-level keys:
-videoSummary:string;
-events:array of {timestamp:number,type:string,title:string,description:string,evidence:string,interpretation:string,confidence:string};
-batting:{observations:string[],evidence:string[]};
-bowling:{observations:string[],evidence:string[]};
-fielding:{observations:string[],evidence:string[]};
-scoringGaps:string[];
-tactics:{strategies:string[],effectiveness:string[],alternatives:string[]};
-keyMoments:array of event objects;
-beginnerExplanation:string;
-recommendations:{batting:string[],bowling:string[],fielding:string[]};
-limitations:string[];
-verification:{
- bowlingHandedness:{value:"Left-arm"|"Right-arm"|"Cannot reliably determine",observation:string,evidence:string,timestamp:number|null,confidence:"High"|"Medium"|"Low"},
- battingHandedness:{value:"Left-handed"|"Right-handed"|"Unknown",observation:string,evidence:string,timestamp:number|null,confidence:"High"|"Medium"|"Low"},
- observations:array of {category:string,observation:string,evidence:string,timestamp:number|null,confidence:"High"|"Medium"|"Low"},
- conflicts:string[]
-}.
-An uncertain claim is not a verified claim. Never pretend that confidence is higher than the footage justifies.`;
+ return `Analyze the complete ${duration.toFixed(1)}-second cricket video in chronological order, using only what is visibly shown. This is an evidence-first cricket review, not a general prediction.
+Describe the observable bowler run-up and EXACT anatomical arm that releases the ball (Left-arm or Right-arm), checking release and follow-through at a precise timestamp. Do not confuse camera left and anatomical left. If visually uncertain, say Cannot reliably determine: never guess. Identify visible batting stance, shot (e.g. pull, drive, cut), bat-ball contact and any visible outcome, but do not invent runs, wickets, identities, pitch points or off-camera fielders. Support all high/medium confidence claims with evidence and timestamps. Give a concise summary and beginner explanation.
+Write at most 6 clear key moments and 8 verified observations. Omit categories absent from the footage, rather than writing long lists of 'Not established'. Distinguish observations from possible tactics.
+Respond ONLY with JSON keys: videoSummary (string); events (array of {timestamp:number,type:string,title:string,description:string,evidence:string,interpretation:string,confidence:"High"|"Medium"|"Low"}); batting, bowling, fielding (each {observations:string[],evidence:string[]}); scoringGaps (string[]); tactics ({strategies:string[],effectiveness:string[],alternatives:string[]}); keyMoments (same event array); beginnerExplanation (string); recommendations ({batting:string[],bowling:string[],fielding:string[]}); limitations (string[]); verification ({bowlingHandedness:{value:"Left-arm"|"Right-arm"|"Cannot reliably determine",observation:string,evidence:string,timestamp:number|null,confidence:string},battingHandedness:{value:"Left-handed"|"Right-handed"|"Unknown",observation:string,evidence:string,timestamp:number|null,confidence:string},observations:array of {category:string,observation:string,evidence:string,timestamp:number|null,confidence:string},conflicts:string[]}). Each verified handedness claim needs a timestamp and direct anatomical visual evidence. Never fabricate visual details.`;
 }
 
 function makeParts(prompt:string,mimeType:GeminiMime,model:string,inlineData?:string,fileUri?:string){
  const videoPart=inlineData?{inlineData:{mimeType,data:inlineData}}:{fileData:{mimeType,fileUri}};
  // The standard full-video request avoids the much slower agentic/high-resolution pass.
  // Gemini still inspects the full file; this is not a still-frame shortcut.
- const videoInput=videoPart;
+ const videoInput={...videoPart,videoMetadata:{fps:4}};
  return [videoInput,{text:prompt}];
 }
 
@@ -257,7 +238,7 @@ export async function POST(req:Request){
      if(Date.now()-analysisStartedAt>ANALYSIS_DEADLINE)break;
      emit({type:'model',model});
         const parts=makeParts(promptFor(video.duration),video.mimeType,model,inlineData,temporaryFile?.uri);
-        const body=JSON.stringify({contents:[{parts}],generationConfig:{responseMimeType:'application/json',temperature:0.2,maxOutputTokens:8192}});
+        const body=JSON.stringify({contents:[{parts}],generationConfig:{responseMimeType:'application/json',temperature:0.1,maxOutputTokens:5000,...(model.startsWith('gemini-2.5-')?{thinkingConfig:{thinkingBudget:0}}:{})}});
      for(let retry=0;retry<=TRANSIENT_RETRIES;retry++){
          if(req.signal.aborted)return;
          const remaining=ANALYSIS_DEADLINE-(Date.now()-analysisStartedAt);
