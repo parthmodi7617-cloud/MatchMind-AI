@@ -1,0 +1,25 @@
+name: Video upload build check
+on:
+  push:
+    branches: [fix-direct-video-upload]
+  pull_request:
+    paths:
+      - "src/app/api/video-analysis/**"
+      - "src/app/api/video-upload/**"
+      - "src/lib/video-storage.ts"
+      - "src/components/VideoAnalysis.tsx"
+      - ".github/workflows/video-upload-build.yml"
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+      - run: npm ci
+      - run: npx tsc --noEmit
+      - run: npm run build
