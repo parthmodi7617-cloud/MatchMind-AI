@@ -2,6 +2,7 @@
 
 import {useEffect,useRef,useState} from 'react';
 import type {MatchEvent,VerifiedObservation,VideoAnalysisResult} from '../lib/video-analysis';
+import {optimizeCricketVideo} from '../lib/client-video-optimize';
 
 type AnalysisEvent={type:'stage';message:string}|{type:'model';model:string}|{type:'result';model:string;analysis:VideoAnalysisResult}|{type:'error';status:number;error:string};
 const MAX_VIDEO_BYTES=50*1024*1024;
@@ -144,22 +145,41 @@ export default function VideoAnalysis(){
   let currentStage='upload authorization';
   try{
    setUploadPercent(0);
-   setProgress('Authorizing secure video upload…');
-   const authorized=await fetch('/api/video-upload',{
-    method:'POST',headers:{'Content-Type':'application/json'},
-    body:JSON.stringify({size:file.size,duration,mimeType}),signal:controller.signal
-   });
-   if(!authorized.ok)throw Error(await parseApiError(authorized));
-   const {signedUrl,path,ticket}=await authorized.json() as {signedUrl:string;path:string;ticket:string};
-   currentStage='browser-to-storage transfer';
-   setProgress('Uploading video directly to private storage…');
-   await sendDirectUpload(signedUrl,file,controller.signal,setUploadPercent);
-   currentStage='server-side video retrieval and Gemini analysis';
-   setProgress('Preparing complete Gemini video analysis…');
-   const response=await fetch('/api/video-analysis',{
-    method:'POST',headers:{'Content-Type':'application/json'},
-    body:JSON.stringify({path,ticket,size:file.size,duration,mimeType}),signal:controller.signal
-   });
+   currentStage='local video optimization';
+   setProgress('Preparing faster full-video analysis…');
+   const inputFile=await optimizeCricketVideo(file,duration,controller.signal,setProgress);
+   const inputMime=fileMimeType(inputFile);
+   if(!inputMime)throw Error('Optimized video format is unsupported.');
+   let response:Response;
+   if(inputFile.size<=3*1024*1024){
+    // Small videos bypass Supabase Storage and Gemini Files API,
+    // avoiding two unnecessary full-file transfers.
+    currentStage='direct complete-video analysis';
+    setProgress('Analyzing optimized complete video…');
+    const form=new FormData();
+    form.append('video',inputFile,inputFile.name);
+    form.append('mimeType',inputMime);
+    form.append('duration',String(duration));
+    response=await fetch('/api/video-analysis',{method:'POST',body:form,signal:controller.signal});
+   }else{
+    currentStage='upload authorization';
+    setProgress('Authorizing secure video upload…');
+    const authorized=await fetch('/api/video-upload',{
+     method:'POST',headers:{'Content-Type':'application/json'},
+     body:JSON.stringify({size:inputFile.size,duration,mimeType:inputMime}),signal:controller.signal
+    });
+    if(!authorized.ok)throw Error(await parseApiError(authorized));
+    const {signedUrl,path,ticket}=await authorized.json() as {signedUrl:string;path:string;ticket:string};
+    currentStage='browser-to-storage transfer';
+    setProgress('Uploading video directly to private storage…');
+    await sendDirectUpload(signedUrl,inputFile,controller.signal,setUploadPercent);
+    currentStage='server-side video retrieval and Gemini analysis';
+    setProgress('Preparing complete Gemini video analysis…');
+    response=await fetch('/api/video-analysis',{
+     method:'POST',headers:{'Content-Type':'application/json'},
+     body:JSON.stringify({path,ticket,size:inputFile.size,duration,mimeType:inputMime}),signal:controller.signal
+    });
+   }
    if(!response.ok)throw Error(await parseApiError(response));
    if(!response.body)throw Error('Gemini returned an empty response.');
    const reader=response.body.getReader();
