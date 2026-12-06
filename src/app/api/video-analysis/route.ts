@@ -1,4 +1,4 @@
-import {normalize,type VideoAnalysisResult} from '../../../lib/video-analysis';
+import {normalize,hasUsefulVideoEvidence,type VideoAnalysisResult} from '../../../lib/video-analysis';
 import {downloadStoredVideo,deleteStoredVideo,verifyTicket,MAX_STORED_VIDEO_BYTES,permittedMime} from '../../../lib/video-storage';
 
 export const maxDuration=300;
@@ -176,7 +176,29 @@ async function deleteGeminiFile(file:UploadedGeminiFile,key:string){
 }
 
 function promptFor(duration:number){
- return `Study the complete ${duration.toFixed(1)}-second cricket video before writing a single final report. First inspect the full sequence, then perform a distinct visual verification pass over each major claim, and only then return the final JSON. Bowling handedness is a critical verified field: inspect the bowler's full run-up, delivery stride, shoulder/torso rotation, bowling-arm path, release and follow-through across the sequence. Identify the anatomical arm that releases the ball, never infer anatomy from screen-left/screen-right, and account for front-facing, rear-facing and side-on camera views. Do not assume a right-arm bowler. Return exactly Left-arm, Right-arm, or Cannot reliably determine. A Left-arm/Right-arm label requires a precise video timestamp and evidence that clearly connects the anatomical arm to the release; otherwise use Cannot reliably determine, Low confidence, and explain why. For batting handedness, examine stance, visible grip, shoulder orientation and shot execution; return Left-handed, Right-handed or Unknown, and use Unknown when evidence is insufficient. Verify the following throughout the clip: bowling action, delivery release, ball trajectory, pitch location, bat-ball contact, shot type, runs scored, wicket events and visible fielding positions. For every major observation return category, detected observation, supporting visual evidence, timestamp in seconds or null when it cannot be timed, and qualitative confidence exactly High, Medium or Low. High requires clear, direct, unobstructed evidence; never output confidence percentages. If observations or viewpoints contradict each other, resolve using the clearest visual evidence or mark the claim uncertain and explain the conflict. Keep the handedness value consistent in the summary, events, tactical discussion and beginner explanation; if it is uncertain, do not call the bowler left-arm or right-arm anywhere else. Return valid JSON with exactly these top-level keys: videoSummary (string); events (array of {timestamp:number,type:string,title:string,description:string,evidence:string,interpretation:string}); batting ({observations:string[],evidence:string[]}); bowling ({observations:string[],evidence:string[]}); fielding ({observations:string[],evidence:string[]}); scoringGaps (string[]); tactics ({strategies:string[],effectiveness:string[],alternatives:string[]}); keyMoments (array of the same event objects); beginnerExplanation (string); recommendations ({batting:string[],bowling:string[],fielding:string[]}); limitations (string[]); verification ({bowlingHandedness:{value:string,observation:string,evidence:string,timestamp:number|null,confidence:string},battingHandedness:{value:string,observation:string,evidence:string,timestamp:number|null,confidence:string},observations:array of {category:string,observation:string,evidence:string,timestamp:number|null,confidence:string},conflicts:string[]}). Include meaningful deliveries, shots, wickets, catches, boundaries, appeals and other match events only when supported by the complete video. Key moments must be cricket events, not frame samples. Use correct cricket terms. Discuss batting stance, grip only if visible, footwork, backlift, selection, timing, balance and follow-through only when established. Discuss bowling run-up, action, release, line, length, movement and follow-through only when visually identifiable. Describe only fielders actually visible; do not infer off-camera players or exact field coordinates. Separate observations from tactical interpretations. Recommendations must be evidence-based or clearly conditional. Never invent player identities, ball speed, spin rate, exact trajectory, delivery type, pitch point, contact, run count, wicket, or field position. If the clip is not cricket, say so and do not invent cricket events. Make the summary, event list, handedness references and beginner explanation mutually consistent. Keep the beginner explanation simple. Return JSON only.`;
+ return `You are a cricket video analyst. Analyze the actual entire ${duration.toFixed(1)}-second video, not general cricket knowledge. Be specific: explain the visible run-up, bowling release, batting stroke, and fielders whenever clearly visible. Prioritize useful observations over filling categories.
+CRITICAL bowling-arm check: identify the ANATOMICAL arm holding and releasing the ball at the instant of release. Examine arm motion before/at/after release. Camera left/right is NOT anatomical left/right; do not assume the bowler is right-arm. Carefully account for front/rear/side camera and mirrored clips. If identifiable, output exactly Left-arm or Right-arm with timestamp, distinct visible release-arm evidence and confidence High or Medium. If not demonstrable from video, output Cannot reliably determine, Low; do not guess or repeat a guess in the summary.
+For batting stance report Left-handed or Right-handed only when footage shows stance/grip clearly. Explain the shot played, footwork, fielding and delivery outcome in a connected chronological narrative. Describe ball movement, pitch location, score or wicket ONLY when visible or supported by an on-screen graphic. A pull shot must not be described as something else without visible evidence.
+Output no fabricated events, fielders, score, names or speeds. A category absent from the clip should be OMITTED from verification.observations entirely, not filled with 'Not established'. Include at least two timestamped, direct visual cricket observations when genuinely visible. Every observation must give exact evidence and whether High/Medium/Low confidence; avoid empty text.
+Return a coherent cricket-specific report in simple English with evidence and timestamps in seconds (0 to ${duration.toFixed(1)}). Focus on what really happened, not generic strategy. Separate directly visible facts from hypothetical tactical inferences. Return only valid JSON with these top-level keys:
+videoSummary:string;
+events:array of {timestamp:number,type:string,title:string,description:string,evidence:string,interpretation:string,confidence:string};
+batting:{observations:string[],evidence:string[]};
+bowling:{observations:string[],evidence:string[]};
+fielding:{observations:string[],evidence:string[]};
+scoringGaps:string[];
+tactics:{strategies:string[],effectiveness:string[],alternatives:string[]};
+keyMoments:array of event objects;
+beginnerExplanation:string;
+recommendations:{batting:string[],bowling:string[],fielding:string[]};
+limitations:string[];
+verification:{
+ bowlingHandedness:{value:"Left-arm"|"Right-arm"|"Cannot reliably determine",observation:string,evidence:string,timestamp:number|null,confidence:"High"|"Medium"|"Low"},
+ battingHandedness:{value:"Left-handed"|"Right-handed"|"Unknown",observation:string,evidence:string,timestamp:number|null,confidence:"High"|"Medium"|"Low"},
+ observations:array of {category:string,observation:string,evidence:string,timestamp:number|null,confidence:"High"|"Medium"|"Low"},
+ conflicts:string[]
+}.
+An uncertain claim is not a verified claim. Never pretend that confidence is higher than the footage justifies.`;
 }
 
 function makeParts(prompt:string,mimeType:GeminiMime,model:string,inlineData?:string,fileUri?:string){
@@ -245,6 +267,11 @@ export async function POST(req:Request){
        try{
         const output=mapOutput(await response.json());
         const analysis=normalize(JSON.parse(output),video.duration);
+        if(!hasUsefulVideoEvidence(analysis)){
+         console.warn('[video-analysis] Model produced insufficient video evidence',model);
+         lastFailure={status:422,message:'Gemini did not extract enough verified cricket detail from the video.',body:'',retryAfter:null};
+         break; // Try next compatible model if there is time left.
+        }
         emit({type:'result',model,analysis});
         controller.close();
         return;
