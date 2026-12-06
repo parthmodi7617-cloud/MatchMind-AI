@@ -195,7 +195,7 @@ function mapOutput(payload:unknown):string{
 export async function POST(req:Request){
  const key=process.env.GEMINI_API_KEY?.trim();
  if(!key)return Response.json({error:'Configure GEMINI_API_KEY in .env.local'},{status:503});
- let video:{file:File;mimeType:GeminiMime;duration:number};
+ let video:{file:File;mimeType:GeminiMime;duration:number;storedPath?:string};
  try{video=await validateVideoRequest(req);}
  catch(error){const failure=error as Error&{status?:number};return Response.json({error:failure.message||'Invalid video upload.'},{status:failure.status||400});}
  const storedPath=video.storedPath;
