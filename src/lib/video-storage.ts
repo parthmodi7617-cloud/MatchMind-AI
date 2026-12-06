@@ -88,7 +88,7 @@ export async function createSignedVideoUpload(mime:StoredMime,size:number,durati
 export async function downloadStoredVideo(path:string,size:number,signal:AbortSignal){
  assertPath(path);
  const {base}=configuration();
- const response=await fetch(`${base}/storage/v1/object/authenticated/${VIDEO_BUCKET}/${path}`,{
+ const response=await fetch(`${base}/storage/v1/object/${VIDEO_BUCKET}/${path}`,{
   headers:authHeaders(),cache:'no-store',signal
  });
  if(!response.ok)throw await storageError(response,'Unable to retrieve temporary video');
@@ -101,7 +101,7 @@ export async function downloadStoredVideo(path:string,size:number,signal:AbortSi
 export async function deleteStoredVideo(path:string){
  assertPath(path);
  const {base}=configuration();
- const response=await fetch(`${base}/storage/v1/object/remove/${VIDEO_BUCKET}`,{
+ const response=await fetch(`${base}/storage/v1/object/${VIDEO_BUCKET}`,{
   method:'POST',headers:authHeaders({'Content-Type':'application/json'}),
   body:JSON.stringify({prefixes:[path]})
  });
