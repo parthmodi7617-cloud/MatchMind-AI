@@ -248,7 +248,18 @@ export async function POST(req:Request){
  const primary=(process.env.GEMINI_MODEL||'gemini-2.5-flash').replace(/^models\//,'').trim();
  let models:string[];
  try{models=await discoverCompatibleModels(key,primary);}
- catch(error){if(storedPath)await deleteStoredVideo(storedPath);const failure=error as ProviderFailure;const status=[400,401,403,429].includes(failure.status)?failure.status:503;return Response.json({error:errorMessage(failure.status||503,failure.message||'Unable to verify available models.',primary)},{status});}
+ catch(error){
+  const failure=error as ProviderFailure;
+  // Model listing is an optimization, not a prerequisite for generateContent.
+  // Preserve credential/quota failures; on a transient listing outage try
+  // known candidate names directly and let generateContent report errors.
+  if([400,401,403,429].includes(failure.status)){
+   if(storedPath)await deleteStoredVideo(storedPath);
+   return Response.json({error:errorMessage(failure.status,failure.message||'Model listing was rejected.',primary)},{status:failure.status});
+  }
+  console.warn('[video-analysis] Gemini model discovery unavailable; using direct candidates',failure.message||'Temporary network failure');
+  models=[primary,...FALLBACK_MODELS].filter((model,index,list)=>list.indexOf(model)===index);
+ }
  if(!models.length){if(storedPath)await deleteStoredVideo(storedPath);return Response.json({error:'No configured Gemini model is currently available with generateContent support.'},{status:503});}
 
  const encoder=new TextEncoder();
