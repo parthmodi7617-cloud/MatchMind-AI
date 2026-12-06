@@ -300,8 +300,8 @@ export async function POST(req:Request){
     }
     const last=lastFailure;
     const detail=last?.message||'All discovered compatible models failed.';
-    const message=last&&[401,403,429].includes(last.status)?errorMessage(last.status,detail,models.at(-1)||primary):`Gemini did not complete the video analysis within the fast processing window. Try a shorter or compressed video, or retry when Gemini is less busy. ${last?`Last provider response: HTTP ${last.status}. ${detail}`:''}`;
-    emit({type:'error',status:last&&[400,401,403,429].includes(last.status)?last.status:503,error:message});
+    const message=last?.status===422?'Gemini could not verify enough visual cricket details to produce a trustworthy report. Try a clearer or shorter cricket clip with a visible bowling release and batter action.':last&&[401,403,429].includes(last.status)?errorMessage(last.status,detail,models.at(-1)||primary):`Gemini did not complete the video analysis within the fast processing window. Try a shorter or compressed video, or retry when Gemini is less busy. ${last?`Last provider response: HTTP ${last.status}. ${detail}`:''}`;
+    emit({type:'error',status:last&&[400,401,403,422,429].includes(last.status)?last.status:503,error:message});
     controller.close();
    }catch(error){
       if(req.signal.aborted)return;
