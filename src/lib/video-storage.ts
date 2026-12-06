@@ -102,7 +102,7 @@ export async function deleteStoredVideo(path:string){
  assertPath(path);
  const {base}=configuration();
  const response=await fetch(`${base}/storage/v1/object/${VIDEO_BUCKET}`,{
-  method:'POST',headers:authHeaders({'Content-Type':'application/json'}),
+  method:'DELETE',headers:authHeaders({'Content-Type':'application/json'}),
   body:JSON.stringify({prefixes:[path]})
  });
  if(!response.ok)console.error('[video-storage] Temporary video cleanup failed',response.status);
