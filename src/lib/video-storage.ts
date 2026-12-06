@@ -49,9 +49,10 @@ function authHeaders(extra:Record<string,string>={}){
 // transient failures and identify the stage in errors rather than returning "network error".
 async function storageFetch(url:string,options:RequestInit,stage:string):Promise<Response>{
  let last:unknown;
+ const requestTimeout=stage==='downloading the video for Gemini'?90000:25000;
  for(let attempt=0;attempt<3;attempt++){
   try{
-   const response=await fetch(url,{...options,signal:options.signal?AbortSignal.any([options.signal,AbortSignal.timeout(25000)]):AbortSignal.timeout(25000)});
+   const response=await fetch(url,{...options,signal:options.signal?AbortSignal.any([options.signal,AbortSignal.timeout(requestTimeout)]):AbortSignal.timeout(25000)});
    if(![408,429,500,502,503,504].includes(response.status)||attempt===2)return response;
    await response.body?.cancel();
   }catch(error){
