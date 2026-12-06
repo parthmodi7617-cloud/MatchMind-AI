@@ -59,7 +59,26 @@ export async function prepareStorageBucket(){
   if(data.public)throw Object.assign(new Error('The temporary video bucket must be private.'),{status:503});
   return;
  }
- if(lookup.status!==404)throw await storageError(lookup,'Unable to inspect video bucket');
+ // Supabase Storage sometimes returns HTTP 400 with an embedded 404
+ // and code NoSuchBucket when a bucket has not been created yet.
+ // Only create on a genuine not-found; do not hide invalid credentials.
+ const lookupBody=await lookup.text();
+ let missing=lookup.status===404;
+ if(lookup.status===400){
+  try{
+   const info=JSON.parse(lookupBody) as {statusCode?:number|string;code?:string;error?:string;message?:string};
+   missing=info.code==='NoSuchBucket'||(
+    String(info.statusCode)==='404'&&/bucket not found/i.test([info.error,info.message].join(' '))
+   );
+  }catch{}
+ }
+ if(!missing){
+  console.error('[video-storage] Bucket lookup failed',lookup.status,lookupBody.slice(0,500));
+  const issue=lookup.status===400||lookup.status===401||lookup.status===403
+   ?'Supabase rejected the storage bucket lookup. Verify SUPABASE_URL points to the same project as SUPABASE_SERVICE_ROLE_KEY, and that the key is the legacy service_role secret.'
+   :'Unable to inspect the video storage bucket. Check Supabase Storage availability.';
+  throw Object.assign(new Error(issue),{status:503});
+ }
  const created=await fetch(`${base}/storage/v1/bucket`,{
   method:'POST',headers:authHeaders({'Content-Type':'application/json'}),
   body:JSON.stringify({id:VIDEO_BUCKET,name:VIDEO_BUCKET,public:false,file_size_limit:MAX_STORED_VIDEO_BYTES,allowed_mime_types:['video/mp4','video/webm','video/quicktime']})
