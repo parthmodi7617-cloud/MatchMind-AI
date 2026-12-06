@@ -1,10 +1,11 @@
 import {normalize,type VideoAnalysisResult} from '../../../lib/video-analysis';
+import {downloadStoredVideo,deleteStoredVideo,verifyTicket,MAX_STORED_VIDEO_BYTES,permittedMime} from '../../../lib/video-storage';
 
 export const maxDuration=300;
 
 const FALLBACK_MODELS=['gemini-3.8-flash','gemini-3.7-flash','gemini-3.6-flash'];
 const CACHE_DURATION=5*60*1000;
-const MAX_VIDEO_BYTES=100*1024*1024;
+const MAX_VIDEO_BYTES=MAX_STORED_VIDEO_BYTES;
 const MAX_DURATION_SECONDS=60*60;
 const INLINE_VIDEO_BYTES=14*1024*1024;
 const INLINE_DURATION_SECONDS=60;
@@ -98,7 +99,22 @@ async function hasValidSignature(file:File,mimeType:GeminiMime):Promise<boolean>
  return header.length>=8&&String.fromCharCode(...header.slice(4,8))==='ftyp';
 }
 
-async function validateVideoRequest(req:Request):Promise<{file:File;mimeType:GeminiMime;duration:number}>{
+async function validateVideoRequest(req:Request):Promise<{file:File;mimeType:GeminiMime;duration:number;storedPath?:string}>{
+ if(req.headers.get('content-type')?.includes('application/json')){
+  let payload:{path?:string;ticket?:string;mimeType?:string;size?:number;duration?:number};
+  try{payload=await req.json();}catch{throw Object.assign(new Error('Invalid video upload reference.'),{status:400});}
+  const mime=permittedMime(payload.mimeType);
+  const size=Number(payload.size),duration=Number(payload.duration);
+  if(!mime||!Number.isInteger(size)||size<=0||size>MAX_VIDEO_BYTES||!Number.isFinite(duration)||duration<=0||duration>MAX_DURATION_SECONDS||typeof payload.path!=='string'||typeof payload.ticket!=='string'||!verifyTicket(payload.path,mime,size,duration,payload.ticket)){
+   throw Object.assign(new Error('Video upload authorization is invalid or expired. Please upload again.'),{status:403});
+  }
+  const bytes=await downloadStoredVideo(payload.path,size,req.signal);
+  const uploaded=new File([bytes],'cricket-video',{type:mime});
+  const geminiMime=geminiMimeType(mime);
+  if(!geminiMime||!await hasValidSignature(uploaded,geminiMime))throw Object.assign(new Error('Uploaded file is not a supported video.'),{status:415});
+  return {file:uploaded,mimeType:geminiMime,duration,storedPath:payload.path};
+ }
+
  const declaredLength=Number(req.headers.get('content-length'));
  if(Number.isFinite(declaredLength)&&declaredLength>MAX_VIDEO_BYTES+1024*1024)throw Object.assign(new Error('Video exceeds the 100 MB upload limit.'),{status:413});
  let form:FormData;
@@ -179,14 +195,15 @@ function mapOutput(payload:unknown):string{
 export async function POST(req:Request){
  const key=process.env.GEMINI_API_KEY?.trim();
  if(!key)return Response.json({error:'Configure GEMINI_API_KEY in .env.local'},{status:503});
- let video:{file:File;mimeType:GeminiMime;duration:number};
+ let video:{file:File;mimeType:GeminiMime;duration:number;storedPath?:string};
  try{video=await validateVideoRequest(req);}
  catch(error){const failure=error as Error&{status?:number};return Response.json({error:failure.message||'Invalid video upload.'},{status:failure.status||400});}
+ const storedPath=video.storedPath;
  const primary=(process.env.GEMINI_MODEL||'gemini-3.8-flash').replace(/^models\//,'').trim();
  let models:string[];
  try{models=await discoverCompatibleModels(key,primary);}
- catch(error){const failure=error as ProviderFailure;const status=[400,401,403,429].includes(failure.status)?failure.status:503;return Response.json({error:errorMessage(failure.status||503,failure.message||'Unable to verify available models.',primary)},{status});}
- if(!models.length)return Response.json({error:'No configured Gemini model is currently available with generateContent support.'},{status:503});
+ catch(error){if(storedPath)await deleteStoredVideo(storedPath);const failure=error as ProviderFailure;const status=[400,401,403,429].includes(failure.status)?failure.status:503;return Response.json({error:errorMessage(failure.status||503,failure.message||'Unable to verify available models.',primary)},{status});}
+ if(!models.length){if(storedPath)await deleteStoredVideo(storedPath);return Response.json({error:'No configured Gemini model is currently available with generateContent support.'},{status:503});}
 
  const encoder=new TextEncoder();
  const stream=new ReadableStream<Uint8Array>({start(controller){
@@ -265,6 +282,7 @@ export async function POST(req:Request){
     controller.close();
    }finally{
     if(temporaryFile)await deleteGeminiFile(temporaryFile,key);
+    if(storedPath)await deleteStoredVideo(storedPath);
    }
   })();
  }});
