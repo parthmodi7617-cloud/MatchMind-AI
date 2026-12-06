@@ -12,6 +12,8 @@ const INLINE_DURATION_SECONDS=60;
 const TRANSIENT_RETRIES=0;
 const MODEL_LIST_TIMEOUT=10000;
 const PROVIDER_TIMEOUT=30000;
+// Transferring a 40–50 MB whole video needs a longer deadline than small JSON requests.
+const GEMINI_FILE_TRANSFER_TIMEOUT=115000;
 const GENERATE_TIMEOUT=70000;
 const ANALYSIS_DEADLINE=105000;
 const FILE_PROCESSING_TIMEOUT=120000;
@@ -141,7 +143,13 @@ async function uploadToGemini(file:File,mimeType:GeminiMime,key:string,signal:Ab
  try{parsedUrl=new URL(uploadUrl);}catch{throw Object.assign(new Error('Gemini Files API returned an invalid upload URL.'),{status:502});}
  if(parsedUrl.protocol!=='https:'||parsedUrl.hostname!=='generativelanguage.googleapis.com')throw Object.assign(new Error('Gemini Files API returned an untrusted upload URL.'),{status:502});
  const bytes=Buffer.from(await file.arrayBuffer());
- const uploaded=await fetch(parsedUrl,{method:'POST',headers:{'Content-Length':String(bytes.byteLength),'X-Goog-Upload-Offset':'0','X-Goog-Upload-Command':'upload, finalize'},body:bytes,signal:AbortSignal.any([signal,AbortSignal.timeout(PROVIDER_TIMEOUT)])});
+ let uploaded:Response;
+ try{uploaded=await fetch(parsedUrl,{method:'POST',headers:{'Content-Length':String(bytes.byteLength),'X-Goog-Upload-Offset':'0','X-Goog-Upload-Command':'upload, finalize'},body:bytes,signal:AbortSignal.any([signal,AbortSignal.timeout(GEMINI_FILE_TRANSFER_TIMEOUT)])});}
+ catch(error){
+  if(signal.aborted)throw error;
+  console.error('[video-analysis] Gemini file transfer connection failure',error instanceof Error?error.name:'Unknown failure');
+  throw Object.assign(new Error('Gemini video transfer failed or exceeded its network timeout. The temporary upload reached storage, but Gemini did not receive it. Try again or use a smaller MP4 file.'),{status:503});
+ }
  if(!uploaded.ok){const detail=await responseBody(uploaded,key);const failure=providerFailure(uploaded,detail);logProviderFailure('Gemini Files API upload failed',undefined,failure);throw failure;}
  const payload=await uploaded.json() as {file?:{name?:string;uri?:string;state?:string}};
  const resource=payload.file;
@@ -219,7 +227,7 @@ export async function POST(req:Request){
  if(!key)return Response.json({error:'Configure GEMINI_API_KEY in .env.local'},{status:503});
  let video:{file:File;mimeType:GeminiMime;duration:number;storedPath?:string};
  try{video=await validateVideoRequest(req);}
- catch(error){const failure=error as Error&{status?:number};return Response.json({error:failure.message||'Invalid video upload.'},{status:failure.status||400});}
+ catch(error){const failure=error as Error&{status?:number};const message=failure.message||'Invalid video upload.';return Response.json({error:/network error/i.test(message)?'Video could not be retrieved from Supabase Storage. Check the storage service status and retry.':message},{status:failure.status||400});}
  const storedPath=video.storedPath;
  const primary=(process.env.GEMINI_MODEL||'gemini-2.5-flash').replace(/^models\//,'').trim();
  let models:string[];
@@ -307,7 +315,8 @@ export async function POST(req:Request){
       if(req.signal.aborted)return;
     const failure=error as Error&{status?:number;message:string};
     const status=failure.status||503;
-    const message=failure.status?errorMessage(status,sanitizeProviderText(failure.message,key)):`Video analysis failed: ${sanitizeProviderText(failure.message,key)}`;
+    const cleaned=sanitizeProviderText(failure.message||'Unknown error',key);
+    const message=/network error/i.test(cleaned)?'A video processing network request failed between Vercel, Supabase Storage or Gemini. Please retry. Check Vercel function logs for the failing stage.':failure.status&&status!==503?errorMessage(status,cleaned):`Video analysis failed: ${cleaned}`;
     console.error('[video-analysis] Native video processing failed',sanitizeProviderText(failure.message,key));
     emit({type:'error',status,error:message});
     controller.close();
