@@ -141,9 +141,9 @@ export default function VideoAnalysis(){
   setAnalysis(null);
   setProgress('Preparing complete video…');
   setModel('');
+  let currentStage='upload authorization';
   try{
    setUploadPercent(0);
-   let currentStage='upload authorization';
    setProgress('Authorizing secure video upload…');
    const authorized=await fetch('/api/video-upload',{
     method:'POST',headers:{'Content-Type':'application/json'},
