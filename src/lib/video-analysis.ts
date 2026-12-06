@@ -146,7 +146,7 @@ export function normalize(value:unknown,duration:number):VideoAnalysisResult{
  * first second of a nine-second delivery from being shown as completed analysis.
  */
 export function hasUsefulVideoEvidence(report:VideoAnalysisResult,duration:number):boolean{
- const unknown=(v:string)=>/^(not established|unknown|cannot reliably determine|not visible|unable to determine|unclear|n\\/a)/i.test(v.trim());
+ const unknown=(v:string)=>['not established','unknown','cannot reliably determine','not visible','unable to determine','unclear','n/a'].some(prefix=>v.trim().toLowerCase().startsWith(prefix));
  const allEvents=[...report.events,...report.keyMoments];
  const genuine=allEvents.filter(e=>e.confidence!=='Low'&&e.evidence.length>=12&&!unknown(e.evidence));
  const observations=report.verification.observations.filter(o=>o.timestamp!==null&&o.confidence!=='Low'&&o.evidence.length>=12);
@@ -154,8 +154,9 @@ export function hasUsefulVideoEvidence(report:VideoAnalysisResult,duration:numbe
  const hasEarly=timestamps.some(t=>t<=duration*0.38);
  const hasLater=timestamps.some(t=>t>=duration*0.55);
  const actionText=[...genuine.flatMap(e=>[e.title,e.description,e.evidence]),...observations.flatMap(o=>[o.category,o.observation])].join(' ').toLowerCase();
- const hasBatting=/\\b(bat|batter|batsman|stroke|shot|defend|defence|defense|contact|drive|pull|cut|hook|leave|block)\\b/.test(actionText);
- const hasBowling=/\\b(bowl|release|delivery|delivers|run.up|ball)\\b/.test(actionText);
+ const words=actionText.split(/[^a-z]+/).filter(Boolean);
+ const hasBatting=words.some(w=>['bat','batter','batsman','stroke','shot','defend','defence','defense','contact','drive','pull','cut','hook','leave','block','batting'].includes(w));
+ const hasBowling=words.some(w=>['bowl','bowler','bowling','release','delivery','delivers','run','ball'].includes(w));
  const usefulSummary=report.videoSummary.length>=70&&!unknown(report.videoSummary);
  // Short clips need at least two meaningful moments. Longer clips also
  // need actual visual evidence from after the midpoint.
